@@ -7204,9 +7204,12 @@ private enum PlannerMapText {
         if key == "close" { return PlannerInstructions.closeTitle(language) }
         if key == "retry" { return TravelMapCopy.retry(language) }
         if key == "external" { return VisitorActionCopy.text("map", language: language) ?? (language == .ja ? "地図" : "Google Maps") }
-        if key == "note" { return TravelMapCopy.note(language) }
+        // TravelMapCopy only covers the additional languages; Japanese, Korean,
+        // Chinese, English and Thai use their own rows (no English fallback).
+        let core = language.index != 3 || language == .en
+        if key == "note" && !core { return TravelMapCopy.note(language) }
         if key == "loading" { return "Google Maps…" }
-        if key == "error" { return TravelMapCopy.error(language) }
+        if key == "error" && !core { return TravelMapCopy.error(language) }
         return VisitorCopy.show(values[key]?[language.index] ?? key, language: language)
     }
 }
@@ -7287,6 +7290,10 @@ private struct PlannerMapWebView: UIViewRepresentable {
         let configuration = WKWebViewConfiguration()
         // A fresh map session avoids inheriting a previous signed-in display language.
         configuration.websiteDataStore = .nonPersistent()
+        // Google Maps web covers the place page (hours, prices) with an
+        // "upgrade to the app" sheet; choose its "back to web" option for the visitor.
+        configuration.userContentController.addUserScript(
+            WKUserScript(source: Self.stayOnWebScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
         let view = WKWebView(frame: .zero, configuration: configuration)
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
@@ -7295,6 +7302,29 @@ private struct PlannerMapWebView: UIViewRepresentable {
         return view
     }
     func updateUIView(_ uiView: WKWebView, context: Context) {}
+    private static let stayOnWebScript = """
+    (function () {
+      var labels = ["ウェブに戻る", "ウェブ版を使用", "Go back to web", "Stay on web", "Keep using web",
+                    "Use web", "웹으로 돌아가기", "웹에서 계속", "返回网页", "返回網頁", "继续使用网页版",
+                    "กลับไปที่เว็บ", "ใช้เว็บต่อ"];
+      var pending = false;
+      function sweep() {
+        pending = false;
+        var nodes = document.querySelectorAll('button, [role="button"], a');
+        for (var i = 0; i < nodes.length; i++) {
+          var text = (nodes[i].innerText || nodes[i].textContent || "").trim();
+          if (!text || text.length > 40) { continue; }
+          for (var j = 0; j < labels.length; j++) {
+            if (text.indexOf(labels[j]) >= 0) { nodes[i].click(); return; }
+          }
+        }
+      }
+      sweep();
+      new MutationObserver(function () {
+        if (!pending) { pending = true; setTimeout(sweep, 250); }
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    })();
+    """
     static func dismantleUIView(_ uiView: WKWebView, coordinator: Coordinator) {
         uiView.stopLoading()
         uiView.navigationDelegate = nil
