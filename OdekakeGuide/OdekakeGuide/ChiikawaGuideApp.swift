@@ -326,9 +326,24 @@ private actor JourneyRouteAttempt {
         guard continuation != nil else { return }
         remaining -= 1
         if let value, !value.isApproximate, value.minutes > 0, value.minutes < 10_000,
-           separation <= Double(value.minutes) * (mode == "walking" ? 210 : 2700) {
+           separation <= Double(value.minutes) * (mode == "walking" ? 210 : 2700),
+           Self.distanceAgrees(value, separation: separation, mode: mode) {
             finish(value)
         } else if remaining == 0 { finish(nil) }
+    }
+    // A route distance and its duration must describe the same journey.
+    // Reject a provider answer whose road/path length is shorter than the
+    // straight line, or whose implied speed is impossible for the mode, so
+    // the other provider (or "check on map") is used instead.
+    private static func distanceAgrees(_ value: TravelTime, separation: Double, mode: String) -> Bool {
+        guard let route = value.routeMetres, route > 0 else { return true }
+        if route + 30 < separation * 0.9 { return false }
+        let metresPerMinute = route / Double(max(1, value.minutes))
+        switch mode {
+        case "walking": return metresPerMinute <= 130
+        case "taxi", "driving": return metresPerMinute <= 2_000
+        default: return metresPerMinute <= 3_500
+        }
     }
     private func finish(_ value: TravelTime?) {
         guard let waiter = continuation else { return }
@@ -760,11 +775,17 @@ private actor GooglePlacesGateway {
         return confirmed
     }
     func hotels(near center:RoutePoint) async -> [GoogleMappedPlace] {
+        await hotelsIfAvailable(near: center) ?? []
+    }
+    // nil = the request failed (network, App Check, HTTP or format error);
+    // [] = the service answered and found no accommodation.
+    func hotelsIfAvailable(near center:RoutePoint) async -> [GoogleMappedPlace]? {
         struct Body:Encodable {let center:RoutePoint;let maxResults:Int}
-        let result:GoogleMappedHotels? = await post(endpoint:"api/hotels",body:Body(center:center,maxResults:5))
-        let confirmed = result?.hotels ?? []
-        await GooglePlaceIdentityRegistry.shared.record(confirmed)
-        return confirmed
+        guard let result:GoogleMappedHotels = await post(endpoint:"api/hotels",body:Body(center:center,maxResults:5)) else {
+            return nil
+        }
+        await GooglePlaceIdentityRegistry.shared.record(result.hotels)
+        return result.hotels
     }
     func restaurants(near center:RoutePoint) async -> [GoogleMappedPlace] {
         struct Body:Encodable {let center:RoutePoint;let maxResults:Int}
@@ -1005,7 +1026,18 @@ private enum PlannerUX {
         "nextMap": ["地図を開く", "지도 열기", "打开地图", "Open map", "เปิดแผนที่"],
         "saved": ["保存しました", "저장했습니다", "已保存", "Saved", "บันทึกแล้ว"],
         "close": ["閉じる", "닫기", "关闭", "Close", "ปิด"],
-        "summaryNote": ["時刻は計画用の目安です。移動時間は地図でご確認ください。", "시간은 계획용입니다. 지도에서 이동 시간을 확인하세요.", "时间为规划参考，请在地图确认实际路线。", "Schedule is a guide. Confirm travel times on the map.", "เวลาเป็นเพียงแผน โปรดตรวจเวลาเดินทางบนแผนที่"]
+        "summaryNote": ["時刻は計画用の目安です。移動時間は地図でご確認ください。", "시간은 계획용입니다. 지도에서 이동 시간을 확인하세요.", "时间为规划参考，请在地图确认实际路线。", "Schedule is a guide. Confirm travel times on the map.", "เวลาเป็นเพียงแผน โปรดตรวจเวลาเดินทางบนแผนที่"],
+        "continuePlan": ["作成中のコースに戻る", "작성 중인 코스로 돌아가기", "返回正在制作的路线", "Return to your current plan", "กลับไปยังแผนที่กำลังทำ"],
+        "restoreLunch": ["昼食を予定に戻す", "점심을 일정에 다시 넣기", "把午餐加回行程", "Add lunch back to the plan", "เพิ่มมื้อกลางวันกลับเข้าแผน"],
+        "restoreDinner": ["夕食を予定に戻す", "저녁을 일정에 다시 넣기", "把晚餐加回行程", "Add dinner back to the plan", "เพิ่มมื้อเย็นกลับเข้าแผน"],
+        "transitNow": ["公共交通のリンクは現在時刻で検索されます。予定どおりの時刻はGoogleマップで出発時刻を変更して確認してください。", "대중교통 링크는 현재 시각으로 검색됩니다. 예정 시각은 Google 지도에서 출발 시간을 바꿔 확인하세요.", "公共交通链接按当前时间搜索。请在 Google 地图中修改出发时间以确认计划时刻。", "Transit links search from the current time. Change the departure time in Google Maps to check your planned time.", "ลิงก์ขนส่งสาธารณะค้นหาตามเวลาปัจจุบัน โปรดเปลี่ยนเวลาออกเดินทางใน Google Maps"],
+        "routeLoading": ["所要時間を取得中…", "소요 시간 조회 중…", "正在获取所需时间…", "Getting travel time…", "กำลังดึงเวลาเดินทาง…"],
+        "sameAreaWalk": ["同じエリア内の短い移動です。徒歩の道順で確認してください。", "같은 지역 안의 짧은 이동입니다. 도보 경로를 확인하세요.", "同一区域内的短距离移动，请查看步行路线。", "A short walk within the same area. Check the walking directions.", "เดินระยะสั้นภายในพื้นที่เดียวกัน ตรวจสอบเส้นทางเดิน"],
+        "stopHotelSearch": ["ホテル検索をやめる", "호텔 검색 중지", "停止搜索酒店", "Stop hotel search", "หยุดค้นหาโรงแรม"],
+        "hotelCancelled": ["ホテル検索を取り消しました。選択中のホテルはそのままです。", "호텔 검색을 취소했습니다. 선택한 호텔은 유지됩니다.", "已取消酒店搜索，已选酒店保持不变。", "Hotel search cancelled. Your selected hotel is unchanged.", "ยกเลิกการค้นหาโรงแรมแล้ว โรงแรมที่เลือกยังคงอยู่"],
+        "hotelEmpty": ["周辺で宿泊施設が見つかりませんでした。ホテル名・住所を入力するか、地図で探してください。", "주변에서 숙소를 찾지 못했습니다. 호텔 이름·주소를 입력하거나 지도에서 찾아보세요.", "附近未找到住宿。请输入酒店名称或地址，或在地图中查找。", "No places to stay were found nearby. Enter a hotel name or address, or search the map.", "ไม่พบที่พักใกล้เคียง โปรดกรอกชื่อหรือที่อยู่โรงแรม หรือค้นหาบนแผนที่"],
+        "hotelNetwork": ["通信できず、ホテルを取得できませんでした。通信状態を確認して再検索してください。", "통신 오류로 호텔을 불러오지 못했습니다. 연결을 확인하고 다시 검색하세요.", "网络错误，未能获取酒店。请检查网络后重新搜索。", "Hotels could not be loaded because of a connection problem. Check your connection and search again.", "โหลดโรงแรมไม่ได้เพราะการเชื่อมต่อ โปรดตรวจสอบแล้วค้นหาอีกครั้ง"],
+        "hotelPlace": ["最初の観光地の位置を特定できず、ホテルを探せませんでした。経路カードの「地図の場所が違う場合はここから変更」で観光地を確定してください。", "첫 관광지 위치를 확인하지 못해 호텔을 찾을 수 없습니다. 경로에서 장소를 확정하세요.", "无法确定第一个景点的位置，因此无法搜索酒店。请在路线中确认地点。", "The first sight's location could not be confirmed, so hotels could not be searched. Use “Correct start or destination if needed” on a route card.", "ระบุตำแหน่งสถานที่แรกไม่ได้ จึงค้นหาโรงแรมไม่ได้ โปรดยืนยันสถานที่จากการ์ดเส้นทาง"]
     ]
     static func text(_ key: String, _ language: GuideLanguage) -> String {
         // The 34 languages using the English base translation index must
@@ -1127,6 +1159,10 @@ private struct PlannerView: View {
     @State private var hotelSearching = false
     @State private var hotelSearchError = false
     @State private var hotelSearchID = UUID()
+    // nil while searching or after success; otherwise "empty", "network",
+    // "place" (first sight unresolved) or "cancelled".
+    @State private var hotelSearchOutcome: String?
+    @State private var hotelSearchTask: Task<Void, Never>?
     @State private var hotelTravelMinutes: [String: TravelTime] = [:]
     @State private var hotelTravelLoading = false
     @State private var hotelTravelShortWalk = false
@@ -1241,9 +1277,10 @@ private struct PlannerView: View {
     private func languageChoice(_ item: GuideLanguage) -> some View {
         HStack(alignment: .center, spacing: 6) {
             Button {
+                // Changing the display language keeps the plan being built.
                 swapIndex = nil
+                presentedMap = nil
                 languageCode = item.rawValue
-                openFreshGuide()
                 showingLanguageSelection = false
             } label: {
                 VStack(alignment: .leading, spacing: 4) {
@@ -1314,6 +1351,15 @@ private struct PlannerView: View {
                     .accessibilityHidden(true)
                 Text(text("tagline")).font(.headline).foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
+                if pickedCourse {
+                    // Returning home must not discard the plan in progress.
+                    Button { showingGuide = true } label: {
+                        Label(ux("continuePlan"), systemImage: "arrow.uturn.backward.circle.fill")
+                            .font(.headline).foregroundStyle(.black)
+                            .frame(maxWidth: .infinity, minHeight: 56)
+                            .background(PlannerTheme.cyan, in: RoundedRectangle(cornerRadius: 16))
+                    }.buttonStyle(.plain)
+                }
                 featuredHomeEntry
                 originalCourseEntry
                 if !savedItineraryData.isEmpty {
@@ -1370,6 +1416,8 @@ private struct PlannerView: View {
     }
     private func selectRegion(_ value: String) {
         // Region only reveals prefectures; it never silently chooses a route.
+        // Tapping the region that is already open keeps the current plan.
+        if pickedRegion && regionID == value { return }
         if !pickedRegion || regionID != value {
             resetHotelSelection()
             resetJourney()
@@ -1382,6 +1430,8 @@ private struct PlannerView: View {
     }
     private func selectPrefecture(_ value: String) {
         guard let option = NationwideRoutes.prefectures.first(where: { $0.id == value }) else { return }
+        // Re-tapping the open prefecture must not erase hotel or meal choices.
+        if pickedPrefecture && prefectureID == value { return }
         resetHotelSelection()
         resetJourney()
         confirmedRoutePlaces = [:]
@@ -1426,12 +1476,16 @@ private struct PlannerView: View {
 
     // Use map-verified travel minutes only. A short walk is preferred to
     // a car; unknown/estimated routes are not represented as measured time.
+    // Display/schedule rule: the faster of a verified train route and a
+    // walk of up to 30 minutes; if there is no train result, a taxi; then a
+    // long walk. Without any verified route the course gap is used instead.
     private func preferredVerifiedRouteMinutes(_ available: [String: TravelTime]) -> Int? {
-        if let transit = available["transit"], !transit.isApproximate { return transit.minutes }
-        if let walk = available["walking"], !walk.isApproximate, walk.minutes <= 30 { return walk.minutes }
+        let transit = available["transit"].flatMap { $0.isApproximate ? nil : $0.minutes }
+        let walk = available["walking"].flatMap { $0.isApproximate ? nil : $0.minutes }
+        let shortWalk = walk.flatMap { $0 <= 30 ? $0 : nil }
+        if let best = [transit, shortWalk].compactMap({ $0 }).min() { return best }
         if let taxi = available["taxi"], !taxi.isApproximate { return taxi.minutes }
-        if let walk = available["walking"], !walk.isApproximate { return walk.minutes }
-        return nil
+        return walk
     }
 
     // Plan from available mapped travel times. If no map result exists, use
@@ -1643,12 +1697,22 @@ private struct PlannerView: View {
                     // Editing the departure time must not return the user to step 1.
                     journeyCompleted = false
                 }
-                .onChange(of: savedChoices) { _ in
-                    routeLegTimes = [:]
-                    routeLegShortWalk = []
-                }
+                // Swapping a venue changes the leg keys, so the timetable
+                // prefetch requests the new legs; measured legs stay valid.
                 .onChange(of: lunchAnchorKey) { _ in resetLunch() }
-                .onChange(of: dinnerAnchorQuery) { _ in resetDinner() }
+                .onChange(of: dinnerAnchorQuery) { _ in
+                    // The search area moved (e.g. choosing lunch shifted the
+                    // finish time past 18:00). Old candidate lists no longer
+                    // apply, but an explicitly chosen restaurant is kept.
+                    showingOtherDinnerRestaurants = false
+                    dinnerSearchID = UUID()
+                    dinnerResults = []
+                    dinnerSearching = false
+                    dinnerSearchError = false
+                }
+                // Keep every leg used by the timetable up to date, not only
+                // the leg on screen, so later stop times use mapped minutes.
+                .task(id: scheduleLegsKey) { await prefetchScheduleLegs() }
                 .onChange(of: dinnerNearHotel) { _ in
                     // An early/late dinner alters the stage list. Preserve the
                     // destination itself even when a hotel stop disappears.
@@ -1781,9 +1845,16 @@ private struct PlannerView: View {
             if selected.id.hasPrefix("registered|\(route.id)|\(selectedVenue(0).name)|") { return value }
             guard let anchorLatitude = selected.anchorLatitude,
                   let anchorLongitude = selected.anchorLongitude else { return "" }
-            if let actual = pinnedFirstVenueCoordinate,
-               CLLocation(latitude: actual.latitude, longitude: actual.longitude)
-                .distance(from: CLLocation(latitude: anchorLatitude, longitude: anchorLongitude)) > 100 {
+            // The hotel stays valid when its search anchor matches either the
+            // registered first-stop point or the point the visitor confirmed
+            // with "Confirm place" (which may legitimately differ by >100 m).
+            let anchor = CLLocation(latitude: anchorLatitude, longitude: anchorLongitude)
+            let references = [pinnedFirstVenueCoordinate,
+                              confirmedRoutePlaces[routePlaceKey(venueQuery(selectedVenue(0)))]?.coordinate]
+                .compactMap { $0 }
+            if !references.isEmpty, !references.contains(where: {
+                CLLocation(latitude: $0.latitude, longitude: $0.longitude).distance(from: anchor) <= 100
+            }) {
                 return ""
             }
             return value
@@ -1809,6 +1880,34 @@ private struct PlannerView: View {
     private var finishMinutes: Int {
         guard let index = route.stops.indices.last else { return startMinutes }
         return startOfStop(index) + duration(route.stops[index], venue: selectedVenue(index))
+    }
+    // Same leg selection as startOfStop and transferCard, plus hotel -> first stop.
+    private var scheduleLegs: [(String, String)] {
+        guard pickedCourse, !route.stops.isEmpty else { return [] }
+        var legs: [(String, String)] = []
+        if !hotelQuery.isEmpty { legs.append((hotelQuery, venueQuery(selectedVenue(0)))) }
+        for previous in 0..<(route.stops.count - 1) {
+            if route.stops[previous + 1].type == "food" && lunchSelection == nil { continue }
+            var priorIndex = previous
+            while priorIndex > 0 && selectedRouteStopQuery(priorIndex) == nil { priorIndex -= 1 }
+            guard let source = selectedRouteStopQuery(priorIndex),
+                  let target = selectedRouteStopQuery(previous + 1) else { continue }
+            legs.append((source, target))
+        }
+        return legs
+    }
+    private var scheduleLegsKey: String {
+        scheduleLegs.map { routeLegKey(origin: $0.0, destination: $0.1) }.joined(separator: "||")
+    }
+    @MainActor
+    private func prefetchScheduleLegs() async {
+        // Let rapid selection changes settle before contacting map services.
+        try? await Task.sleep(nanoseconds: 400_000_000)
+        for (origin, destination) in scheduleLegs {
+            guard !Task.isCancelled else { return }
+            await updateRouteLegTimes(origin: origin, destination: destination,
+                                      key: routeLegKey(origin: origin, destination: destination))
+        }
     }
     private var dinnerNearHotel: Bool {
         if dinnerArea == "hotel" { return true }
@@ -1860,10 +1959,32 @@ private struct PlannerView: View {
         return min(stages.count - 1, 0)
     }
     private var currentStage: JourneyStage { stages[journeyIndex] }
+    // Where the visitor is at the current stage: its own place, otherwise the
+    // last real place before it (an unselected meal is not a location).
+    private var currentStageOrigin: String? {
+        if let place = destination(for: currentStage), !place.isEmpty { return place }
+        var index = journeyIndex - 1
+        while index >= 0 {
+            if let place = destination(for: stages[index]), !place.isEmpty { return place }
+            index -= 1
+        }
+        return hotelQuery.isEmpty ? nil : hotelQuery
+    }
+    // Walk only when the leg is known to be short; otherwise open transit,
+    // which Google Maps still answers with a walk when that is fastest.
+    private var nextDestinationMode: String {
+        guard let origin = currentStageOrigin, let next = nextDestination else { return "transit" }
+        if isInternalSiteTransfer(origin: origin, destination: next) { return "walking" }
+        let key = routeLegKey(origin: origin, destination: next)
+        if routeLegShortWalk.contains(key) { return "walking" }
+        if let walk = routeLegTimes[key]?["walking"], walk.minutes <= 15 { return "walking" }
+        return "transit"
+    }
     // Preserve the selected hotel/restaurant for this itinerary, but never
     // reuse the previous screen's search results in the next screen.
     private func discardTransientSearchResults() {
-        clearHotelSearch()
+        // The hotel picker is not part of the stage list; moving between
+        // stages must not silently abort or erase a hotel search.
         lunchSearchID = UUID()
         lunchResults = []
         lunchSearching = false
@@ -2156,9 +2277,15 @@ private struct PlannerView: View {
                 journeyAction(journeyText("findHotels"), systemImage: "magnifyingglass", accent: PlannerTheme.amber) { searchHotels() }
             } else {
                 ProgressView(journeyText("searchingHotels"))
+                Button(ux("stopHotelSearch")) { cancelHotelSearch() }
+                    .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            if hotelSearchOutcome == "cancelled" {
+                Text(ux("hotelCancelled")).font(.footnote).foregroundStyle(.secondary)
             }
             if hotelSearchError {
-                Text(journeyText("hotelsUnavailable")).font(.footnote)
+                Text(ux(hotelSearchOutcome == "network" ? "hotelNetwork"
+                        : hotelSearchOutcome == "place" ? "hotelPlace" : "hotelEmpty")).font(.footnote)
                 if let url = locationURL("ホテル 旅館 宿泊施設 " + localVenueName(selectedVenue(0)) + " " + routePrefecture) {
                     journeyLink(journeyText("findHotels"), url: url, systemImage: "map")
                 }
@@ -2237,10 +2364,29 @@ private struct PlannerView: View {
         return hotelResults.contains { $0.id == selected.id }
     }
     private func clearHotelSearch() {
+        hotelSearchTask?.cancel()
+        hotelSearchTask = nil
         hotelSearchID = UUID()
         hotelResults = []
         hotelSearching = false
         hotelSearchError = false
+        hotelSearchOutcome = nil
+    }
+    // Visitor-initiated stop: keep any partial results and the chosen hotel.
+    private func cancelHotelSearch() {
+        guard hotelSearching else { return }
+        hotelSearchTask?.cancel()
+        hotelSearchTask = nil
+        hotelSearchID = UUID()
+        hotelSearching = false
+        hotelSearchError = false
+        hotelSearchOutcome = "cancelled"
+    }
+    private func finishHotelSearch(googleFailed: Bool) {
+        hotelSearching = false
+        hotelSearchTask = nil
+        hotelSearchError = hotelResults.isEmpty
+        hotelSearchOutcome = hotelResults.isEmpty ? (googleFailed ? "network" : "empty") : nil
     }
     // Towns and streets are not always indexed as a single Apple Maps POI.
     // Use their actual local center, never the prefectural capital.
@@ -2588,19 +2734,13 @@ private struct PlannerView: View {
     @MainActor
     private func searchHotels() {
         guard !hotelSearching else { return }
-        // New hotel search means a fresh choice; never show the previous hotel.
+        // A new search only lists candidates. The hotel already chosen stays
+        // the departure/return point until the visitor picks a replacement,
+        // so a failed or cancelled search can never remove it.
         clearHotelSearch()
-        savedHotels = "{}"
-        savedCustomHotels = "{}"
-        savedSuggestedHotels = "{}"
-        hotelTravelMinutes = [:]
-        hotelTravelLoading = false
-        hotelTravelShortWalk = false
-        hotelTravelDiagnosis = nil
-        routeLegTimes = [:]
-        routeLegDiagnostics = [:]
         guard let prefecture = NationwideRoutes.prefectures.first(where: { $0.id == routePrefecture }) else {
             hotelSearchError = true
+            hotelSearchOutcome = "place"
             return
         }
         let token = UUID()
@@ -2610,18 +2750,22 @@ private struct PlannerView: View {
         // Never offer a prefecture-wide hotel as the closest one. A hotel's
         // coordinates must be known before it is a selectable nearby result.
         hotelResults = knownLocalHotelFallbacks(near: pinnedFirstVenueCoordinate)
-        Task { @MainActor in
+        hotelSearchTask = Task { @MainActor in
             do {
                 let first = try await firstVenueMapItem(in: prefecture)
                 guard hotelSearchID == token else { return }
                 guard let first else {
-                    hotelSearching = false; hotelSearchError = hotelResults.isEmpty; return
+                    hotelSearching = false; hotelSearchTask = nil
+                    hotelSearchError = hotelResults.isEmpty
+                    hotelSearchOutcome = hotelResults.isEmpty ? "place" : nil
+                    return
                 }
                 let coordinate = first.placemark.coordinate
                 guard CLLocationCoordinate2DIsValid(coordinate),
                       abs(coordinate.latitude) > 0.01, abs(coordinate.longitude) > 0.01 else {
-                    hotelSearching = false
+                    hotelSearching = false; hotelSearchTask = nil
                     hotelSearchError = hotelResults.isEmpty
+                    hotelSearchOutcome = hotelResults.isEmpty ? "place" : nil
                     return
                 }
                 let center = CLLocation(latitude: coordinate.latitude, longitude: coordinate.longitude)
@@ -2630,7 +2774,7 @@ private struct PlannerView: View {
                 if !suggestions.isEmpty { hotelResults = suggestions }
                 // Start Google early, but never keep the hotel screen blank while
                 // Cloud Run searches up to five geographic rings sequentially.
-                let googleHotelsTask = Task { await GooglePlacesGateway.shared.hotels(near: RoutePoint(coordinate)) }
+                let googleHotelsTask = Task { await GooglePlacesGateway.shared.hotelsIfAvailable(near: RoutePoint(coordinate)) }
                 let firstNativeSearch = MKLocalPointsOfInterestRequest(center: coordinate, radius: 8000)
                 firstNativeSearch.pointOfInterestFilter = MKPointOfInterestFilter(including: [.hotel])
                 if let native = try? await MKLocalSearch(request: firstNativeSearch).start() {
@@ -2659,7 +2803,9 @@ private struct PlannerView: View {
                     if !suggestions.isEmpty { hotelResults = Array(suggestions.sorted { $0.distance < $1.distance }.prefix(5)) }
                 }
                 // Actual Google accommodation listings, each geofenced to the selected start.
-                let googleHotels = await googleHotelsTask.value
+                let googleAnswer = await googleHotelsTask.value
+                let googleFailed = googleAnswer == nil
+                let googleHotels = googleAnswer ?? []
                 guard hotelSearchID == token, !Task.isCancelled else { return }
                 // A hotels-only endpoint can return no results around rural or
                 // mountain attractions. Search nearby accommodation names too.
@@ -2760,16 +2906,12 @@ private struct PlannerView: View {
                 if !suggestions.isEmpty {
                     hotelResults = Array(suggestions.sorted { $0.distance < $1.distance }.prefix(5))
                 }
-                hotelSearching = false
-                hotelSearchError = hotelResults.isEmpty
-                // Route times are now supplied by the opened Google Maps directions.
-                // Results are sorted by approximate geographic proximity for search only.
-                // No speculative taxi minutes or network route calculations are requested.
+                // Results are sorted by geographic proximity for search only.
                 hotelResults = Array(hotelResults.sorted { $0.distance < $1.distance }.prefix(5))
+                finishHotelSearch(googleFailed: googleFailed)
             } catch {
                 guard hotelSearchID == token else { return }
-                hotelSearching = false
-                hotelSearchError = hotelResults.isEmpty
+                finishHotelSearch(googleFailed: true)
             }
         }
     }
@@ -3011,6 +3153,19 @@ private struct PlannerView: View {
                     Image(systemName: "arrow.down").font(.caption).foregroundStyle(.secondary).padding(.leading, 10)
                 }
             }
+            // "Skip lunch/dinner" is reversible: the meal stage returns to the list.
+            if skipLunch {
+                Button(ux("restoreLunch")) {
+                    skipLunch = false
+                    journeyCompleted = false
+                }.font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            if skipDinner {
+                Button(ux("restoreDinner")) {
+                    skipDinner = false
+                    journeyCompleted = false
+                }.font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
+            }
         }
     }
     private func travelPanel(origin: String?, destination: String, title: String, fromName: String, toName: String) -> some View {
@@ -3076,7 +3231,7 @@ private struct PlannerView: View {
                 }
             }
             if let next = nextDestination,
-               let url = mapURL(destination: next, mode: "walking") {
+               let url = mapURL(origin: currentStageOrigin, destination: next, mode: nextDestinationMode) {
                 Button {
                     presentedMap = PlannerMapRequest(url: localizedMapURL(url), title: ux("nextDestination"))
                 } label: {
@@ -3215,8 +3370,7 @@ private struct PlannerView: View {
     private func searchLunch(near anchor: String) {
         guard !lunchSearching else { return }
         // Keep the selected restaurant until the user picks a replacement.
-        routeLegTimes = [:]
-        routeLegDiagnostics = [:]
+        // Measured legs are keyed by their endpoints, so they stay valid.
         let token = UUID()
         lunchSearchID = token
         lunchSearching = true
@@ -3317,8 +3471,7 @@ private struct PlannerView: View {
     private func searchDinner() {
         guard !dinnerAnchorQuery.isEmpty, !dinnerSearching else { return }
         // Keep the selected restaurant until the user picks a replacement.
-        routeLegTimes = [:]
-        routeLegDiagnostics = [:]
+        // Measured legs are keyed by their endpoints, so they stay valid.
         let anchor = dinnerAnchorQuery
         let token = UUID()
         dinnerSearchID = token
@@ -3438,22 +3591,36 @@ private struct PlannerView: View {
     // The same view is used by hotel, sightseeing, lunch, dinner and return legs.
     private func routeLinks(origin: String?, destination: String) -> some View {
         let sameSite = isInternalSiteTransfer(origin: origin, destination: destination)
+        let hasOrigin = !(origin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let key = routeLegKey(origin: origin, destination: destination)
         return VStack(alignment: .leading, spacing: 10) {
             if !sameSite,
                let url = mapURL(origin: origin, destination: destination, mode: "transit") {
                 timedRouteLink(CompactPlannerCopy.route("transit", language), url: url,
-                               systemImage: "tram.fill", mode: "transit")
+                               systemImage: "tram.fill", mode: "transit",
+                               detail: hasOrigin ? legDetail(key, mode: "transit") : nil)
             }
             if let url = mapURL(origin: origin, destination: destination, mode: "walking") {
                 timedRouteLink(CompactPlannerCopy.route("walking", language), url: url,
-                               systemImage: "figure.walk", mode: "walking")
+                               systemImage: "figure.walk", mode: "walking",
+                               detail: hasOrigin ? legDetail(key, mode: "walking") : nil)
             }
             if !sameSite,
                let url = mapURL(origin: origin, destination: destination, mode: "driving") {
                 timedRouteLink(CompactPlannerCopy.route("taxi", language), url: url,
-                               systemImage: "car.fill", mode: "taxi")
+                               systemImage: "car.fill", mode: "taxi",
+                               detail: hasOrigin ? legDetail(key, mode: "taxi") : nil)
+            }
+            if hasOrigin, routeLegLoading.contains(key) {
+                Text(ux("routeLoading")).font(.caption).foregroundStyle(.secondary)
+            }
+            if !sameSite {
+                Text(ux("transitNow")).font(.caption).foregroundStyle(.secondary)
             }
             Text(mapDirectionsNote).font(.caption).foregroundStyle(.secondary)
+            if hasOrigin, language == .ja, let issue = routeLegDiagnostics[key] {
+                Text(issue).font(.caption).foregroundStyle(.secondary)
+            }
             if let origin, !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 DisclosureGroup(language == .ja
                     ? "地図の場所が違う場合はここから変更"
@@ -3462,6 +3629,21 @@ private struct PlannerView: View {
                 }.font(.caption).foregroundStyle(PlannerTheme.cyan)
             }
         }
+        // Measured minutes for the leg on screen; the same key is shared with
+        // the timetable prefetch, so a leg is never requested twice at once.
+        .task(id: key) {
+            guard let origin, hasOrigin else { return }
+            await updateRouteLegTimes(origin: origin, destination: destination, key: key)
+        }
+    }
+    // Minutes for one transport mode, or a "check on map" label once the
+    // lookup has finished without a verified route. Never an invented value.
+    private func legDetail(_ key: String, mode: String) -> String? {
+        if let time = routeLegTimes[key]?[mode] { return travelTimeText(time) }
+        if routeLegLoading.contains(key) { return nil }
+        if routeLegShortWalk.contains(key) && mode != "walking" { return nil }
+        guard routeLegTimes[key] != nil else { return nil }
+        return mode == "transit" ? hotelTravelText("transitUnavailable") : nil
     }
     private func routePlaceControls(origin: String, destination: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
@@ -3506,11 +3688,11 @@ private struct PlannerView: View {
         "\(route.id)|\(origin ?? "")|\(destination)|\(startMinutes)|\(routePlaceRevision)"
     }
     private func timedRouteLink(_ title: String, url: URL,
-                                systemImage: String, mode: String) -> some View {
+                                systemImage: String, mode: String, detail: String? = nil) -> some View {
         Button(action: {
             presentedMap = PlannerMapRequest(url: localizedMapURL(url), title: title)
         }) {
-            CompactRouteButtonLabel(title: title, systemImage: systemImage)
+            CompactRouteButtonLabel(title: title, systemImage: systemImage, detail: detail)
         }.buttonStyle(.plain)
     }
     @MainActor
@@ -3743,7 +3925,10 @@ private struct PlannerView: View {
             if route.stops[index].type == "food" || route.stops[previousIndex].type == "food" {
                 Text(journeyText("lunchNote")).font(.subheadline)
             } else if isInternalSiteTransfer(origin: venueQuery(from), destination: venueQuery(to)) {
-                Text(hotelTravelText("siteWalk")).font(.subheadline)
+                // The torii-path wording belongs to Motonosumi only; other
+                // same-site pairs (Ginzan Onsen, Olive Park) get neutral text.
+                Text([from.name, to.name].contains(where: { $0.hasPrefix("Motonosumi") })
+                     ? hotelTravelText("siteWalk") : ux("sameAreaWalk")).font(.subheadline)
             } else if let note = featuredTransferNote(from: from, to: to) {
                 Text(note).font(.subheadline)
             } else if isOriginalPair, let legs = TravelExtras.legs[route.id], legs.indices.contains(index - 1) {
@@ -3819,6 +4004,8 @@ private struct PlannerView: View {
     }
 
     private func selectCourse(_ item: DayRoute) {
+        // Re-tapping the selected course keeps its hotel, meals and stage.
+        if pickedCourse && routeID == item.id { return }
         resetHotelSelection()
         resetJourney()
         confirmedRoutePlaces = [:]
@@ -4449,6 +4636,19 @@ private enum GoogleMapsLocale {
         return (host == "www.google.com" || host == "google.com" || host == "maps.google.com"
                 || host == "www.google.co.jp" || host == "google.co.jp" || host == "maps.google.co.jp")
             && (url.path == "/maps" || url.path.hasPrefix("/maps/") || host.hasPrefix("maps."))
+    }
+    // True when a map URL already carries the chosen language and region,
+    // in any parameter order. Google may reorder the query on redirects.
+    static func isLocalized(_ url: URL, language: GuideLanguage) -> Bool {
+        guard isMapURL(url) else { return true }
+        let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
+        let hl = items.filter { $0.name == "hl" }.map { $0.value ?? "" }
+        let gl = items.filter { $0.name == "gl" }.map { $0.value ?? "" }
+        guard hl == [mapLanguageCode(language)] else { return false }
+        if let region = language.locale.region?.identifier {
+            return gl.count == 1 && gl[0].caseInsensitiveCompare(region) == .orderedSame
+        }
+        return true
     }
     static func localize(_ url: URL, language: GuideLanguage) -> URL {
         guard isMapURL(url) else { return url }
@@ -6449,6 +6649,13 @@ private struct OriginalCourseView: View {
             if loaded, let data = try? JSONEncoder().encode(updated), let value = String(data: data, encoding: .utf8) { savedCourse = value }
         }
         .task(id: searchKey) { await searchPlaces() }
+        // Measured walking/car/transit minutes for each leg (shown on the
+        // route buttons and used for arrival times). Debounced for typing.
+        .task(id: routeKey) {
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            guard !Task.isCancelled else { return }
+            await calculateRoutes()
+        }
         .sheet(item: $presentedMap) { request in
             PlannerMapScreen(request: request, language: language)
         }
@@ -7000,9 +7207,11 @@ private struct PlannerMapWebView: UIViewRepresentable {
             // Reapply the language after Continue, redirects and back/forward.
             // Compare URLs only: WebKit may strip custom headers on redirects.
             // This keeps an already-localized URL from entering a reload loop.
-            if navigationAction.targetFrame?.isMainFrame != false {
+            if navigationAction.targetFrame?.isMainFrame != false,
+               let original = navigationAction.request.url,
+               !GoogleMapsLocale.isLocalized(original, language: language) {
                 let request = localizedRequest(navigationAction.request)
-                if request.url != navigationAction.request.url {
+                if request.url != original {
                     decisionHandler(.cancel)
                     webView.load(request)
                     return
