@@ -1037,6 +1037,14 @@ private enum PlannerUX {
         "hotelCancelled": ["ホテル検索を取り消しました。選択中のホテルはそのままです。", "호텔 검색을 취소했습니다. 선택한 호텔은 유지됩니다.", "已取消酒店搜索，已选酒店保持不变。", "Hotel search cancelled. Your selected hotel is unchanged.", "ยกเลิกการค้นหาโรงแรมแล้ว โรงแรมที่เลือกยังคงอยู่"],
         "hotelEmpty": ["周辺で宿泊施設が見つかりませんでした。ホテル名・住所を入力するか、地図で探してください。", "주변에서 숙소를 찾지 못했습니다. 호텔 이름·주소를 입력하거나 지도에서 찾아보세요.", "附近未找到住宿。请输入酒店名称或地址，或在地图中查找。", "No places to stay were found nearby. Enter a hotel name or address, or search the map.", "ไม่พบที่พักใกล้เคียง โปรดกรอกชื่อหรือที่อยู่โรงแรม หรือค้นหาบนแผนที่"],
         "hotelNetwork": ["通信できず、ホテルを取得できませんでした。通信状態を確認して再検索してください。", "통신 오류로 호텔을 불러오지 못했습니다. 연결을 확인하고 다시 검색하세요.", "网络错误，未能获取酒店。请检查网络后重新搜索。", "Hotels could not be loaded because of a connection problem. Check your connection and search again.", "โหลดโรงแรมไม่ได้เพราะการเชื่อมต่อ โปรดตรวจสอบแล้วค้นหาอีกครั้ง"],
+        "tabPlan": ["① 行程を確認", "① 일정 확인", "① 查看行程", "① Review plan", "① ดูแผน"],
+        "tabGuide": ["② 当日の案内", "② 당일 안내", "② 当天导航", "② On the day", "② นำทางวันจริง"],
+        "startGuide": ["当日の案内を始める", "당일 안내 시작", "开始当天导航", "Start the on-the-day guide", "เริ่มนำทางวันจริง"],
+        "change": ["変更", "변경", "更改", "Change", "เปลี่ยน"],
+        "done": ["この内容で決定", "이 내용으로 결정", "确定", "Use this plan", "ใช้แผนนี้"],
+        "recommended": ["おすすめ", "추천", "推荐", "Recommended", "แนะนำ"],
+        "moreRoutes": ["他の移動手段・注意事項", "다른 이동 수단·안내", "其他交通方式与说明", "Other ways to go & notes", "วิธีเดินทางอื่นและหมายเหตุ"],
+        "leaveHotel": ["ホテル出発の目安", "호텔 출발 예상 시각", "建议离开酒店时间", "Leave the hotel around", "ออกจากโรงแรมประมาณ"],
         "hotelPlace": ["最初の観光地の位置を特定できず、ホテルを探せませんでした。経路カードの「地図の場所が違う場合はここから変更」で観光地を確定してください。", "첫 관광지 위치를 확인하지 못해 호텔을 찾을 수 없습니다. 경로에서 장소를 확정하세요.", "无法确定第一个景点的位置，因此无法搜索酒店。请在路线中确认地点。", "The first sight's location could not be confirmed, so hotels could not be searched. Use “Correct start or destination if needed” on a route card.", "ระบุตำแหน่งสถานที่แรกไม่ได้ จึงค้นหาโรงแรมไม่ได้ โปรดยืนยันสถานที่จากการ์ดเส้นทาง"]
     ]
     static func text(_ key: String, _ language: GuideLanguage) -> String {
@@ -1163,6 +1171,9 @@ private struct PlannerView: View {
     // "place" (first sight unresolved) or "cancelled".
     @State private var hotelSearchOutcome: String?
     @State private var hotelSearchTask: Task<Void, Never>?
+    // Three steps: choose (collapsible), review the plan, follow the day.
+    @State private var editingSelection = false
+    @State private var plannerTab = "plan"
     @State private var hotelTravelMinutes: [String: TravelTime] = [:]
     @State private var hotelTravelLoading = false
     @State private var hotelTravelShortWalk = false
@@ -1221,6 +1232,8 @@ private struct PlannerView: View {
         pickedRegion = true
         pickedPrefecture = true
         pickedCourse = true
+        editingSelection = false
+        plannerTab = "plan"
         showingGuide = true
     }
     private func routeText(_ item: DayRoute, _ field: Int) -> String {
@@ -1414,6 +1427,28 @@ private struct PlannerView: View {
         let featuredIDs = Set(featured.map(\.id))
         return featured + usual.filter { !featuredIDs.contains($0.id) }
     }
+    private func courseCount(in prefecture: String) -> Int {
+        guide.routes.filter { ($0.prefecture ?? NationwideRoutes.existingPrefectures[$0.id]) == prefecture }.count
+    }
+    // Step 1 collapsed into a single line once a course is chosen.
+    private var selectionSummaryBar: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "checkmark.circle.fill").font(.title2).foregroundStyle(PlannerTheme.amber)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(routeText(route, 0)).font(.headline).lineLimit(2)
+                Text("\(text("start")) \(time(startMinutes)) · \(ux(visitPace == "relaxed" ? "relaxed" : visitPace == "full" ? "full" : "standard"))")
+                    .font(.subheadline).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 4)
+            Button(ux("change")) { editingSelection = true }
+                .font(.subheadline.bold())
+                .padding(.horizontal, 14).frame(minHeight: 44)
+                .background(PlannerTheme.raised, in: Capsule())
+        }
+        .padding(14)
+        .background(journeySurface, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(PlannerTheme.amber.opacity(0.5), lineWidth: 1))
+    }
     private func selectRegion(_ value: String) {
         // Region only reveals prefectures; it never silently chooses a route.
         // Tapping the region that is already open keeps the current plan.
@@ -1575,73 +1610,30 @@ private struct PlannerView: View {
                 ScrollViewReader { proxy in
                     ScrollView {
                         VStack(alignment: .leading, spacing: 18) {
-                            plannerHeading
-                            controls
+                            if pickedCourse && !editingSelection {
+                                // Step 1 is done: show it as one line with "Change".
+                                languageSelectionButton
+                                selectionSummaryBar
+                            } else {
+                                plannerHeading
+                                controls
+                                if pickedCourse {
+                                    journeyAction(ux("done"), systemImage: "checkmark.circle.fill",
+                                                  accent: PlannerTheme.amber) { editingSelection = false }
+                                }
+                            }
                             if pickedCourse {
                             selectedRouteHeading
                                 .id("selectedCourse")
-                            Text(journeyText("opening")).font(.subheadline).foregroundStyle(.secondary)
-                            if language != .ja {
-                                Text(journeyText("webTranslationNote")).font(.footnote).foregroundStyle(.secondary)
+                            Picker("", selection: $plannerTab) {
+                                Text(ux("tabPlan")).tag("plan")
+                                Text(ux("tabGuide")).tag("guide")
+                            }.pickerStyle(.segmented)
+                            if plannerTab == "plan" {
+                                planTabContent
+                            } else {
+                                journeyCurrent.id("currentStage")
                             }
-                            DisclosureGroup {
-                                journeyHotelPicker
-                            } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: "bed.double.fill")
-                                        .font(.title2.bold())
-                                        .frame(width: 46, height: 46)
-                                        .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        Text(journeyText("chooseHotel"))
-                                            .font(.system(size: 19, weight: .heavy))
-                                            .fixedSize(horizontal: false, vertical: true)
-                                        Text(hotelQuery.isEmpty ? hotelTravelText("chooseNow") : hotelName)
-                                            .font(.subheadline.bold())
-                                            .lineLimit(2)
-                                            .minimumScaleFactor(0.8)
-                                    }
-                                    Spacer(minLength: 2)
-                                    Image(systemName: "hand.tap.fill")
-                                        .font(.title3.bold())
-                                }
-                                .foregroundStyle(Color.black)
-                                .padding(.horizontal, 16)
-                                .padding(.vertical, 14)
-                                .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
-                                .background(
-                                    LinearGradient(
-                                        colors: [
-                                            Color(red: 0.99, green: 0.83, blue: 0.42),
-                                            Color(red: 0.95, green: 0.70, blue: 0.20)
-                                        ],
-                                        startPoint: .topLeading,
-                                        endPoint: .bottomTrailing
-                                    ),
-                                    in: RoundedRectangle(cornerRadius: 17)
-                                )
-                                .overlay(RoundedRectangle(cornerRadius: 17)
-                                    .stroke(Color.white.opacity(0.75), lineWidth: 1.5))
-                                .shadow(color: PlannerTheme.amber.opacity(0.36), radius: 9, y: 4)
-                            }
-                            .tint(PlannerTheme.amber)
-                            .padding(6)
-                            .background(journeySurface, in: RoundedRectangle(cornerRadius: 19))
-                            DisclosureGroup {
-                                dinnerAreaPicker
-                            } label: {
-                                Label(journeyText("dinnerPlan"), systemImage: "fork.knife")
-                                    .font(.headline).foregroundStyle(PlannerTheme.amber)
-                            }.padding(12).background(journeySurface, in: RoundedRectangle(cornerRadius: 16))
-                            journeyOverview
-                            Button { showingSummary = true } label: {
-                                Label(ux("summary"), systemImage: "list.bullet.rectangle.portrait")
-                                    .font(.headline)
-                                    .frame(maxWidth: .infinity, minHeight: 54)
-                                    .foregroundStyle(.black)
-                                    .background(PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 16))
-                            }.buttonStyle(.plain)
-                            journeyCurrent.id("currentStage")
                             }
                             Text(text("footer")).font(.footnote).foregroundStyle(.secondary).padding(.bottom)
                         }.padding()
@@ -1664,7 +1656,9 @@ private struct PlannerView: View {
                 .navigationBarTitleDisplayMode(.inline)
                 .toolbar {
                     ToolbarItem(placement: .navigationBarLeading) {
-                        Button(text("home")) { showingGuide = false }
+                        Button { showingGuide = false } label: {
+                            Label(text("home"), systemImage: "house.fill")
+                        }
                     }
                     ToolbarItem(placement: .navigationBarTrailing) {
                         Button { instructionsLanguage = language } label: {
@@ -2273,6 +2267,28 @@ private struct PlannerView: View {
                     showingOtherHotels = true
                 }
             } else {
+            // Most visitors already have a booking: typing it comes first,
+            // searching nearby is the alternative below.
+            visibleChoice(journeyText("ownHotel"), selected: hotelChoice == "custom") { saveHotelValue("custom") }
+            if hotelChoice == "custom" {
+                TextField(journeyText("hotelInput"), text: Binding(get: { customHotel }, set: { saveHotelValue($0, custom: true) }))
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit {
+                        if !hotelQuery.isEmpty {
+                            showingOtherHotels = false
+                            centerSelectedPlace("focusedHotel")
+                        }
+                    }
+                Text(journeyText("hotelInputNote")).font(.footnote).foregroundStyle(.secondary)
+                if !hotelQuery.isEmpty {
+                    journeyAction(journeyText("chooseThisHotel"), systemImage: "checkmark.circle", accent: PlannerTheme.amber) {
+                        showingOtherHotels = false
+                        centerSelectedPlace("focusedHotel")
+                    }
+                    hotelTravelSummary
+                }
+            }
+            Divider()
             if !hotelSearching {
                 journeyAction(journeyText("findHotels"), systemImage: "magnifyingglass", accent: PlannerTheme.amber) { searchHotels() }
             } else {
@@ -2331,26 +2347,6 @@ private struct PlannerView: View {
                 if let url = locationURL(hotel.query) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
                 if let phone = hotel.phone, let url = URL(string: "tel:\(phone)") {
                     journeyLink("\(extra("call")) · \(phone)", url: url, systemImage: "phone")
-                }
-            }
-            Divider()
-            visibleChoice(journeyText("ownHotel"), selected: hotelChoice == "custom") { saveHotelValue("custom") }
-            if hotelChoice == "custom" {
-                TextField(journeyText("hotelInput"), text: Binding(get: { customHotel }, set: { saveHotelValue($0, custom: true) }))
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit {
-                        if !hotelQuery.isEmpty {
-                            showingOtherHotels = false
-                            centerSelectedPlace("focusedHotel")
-                        }
-                    }
-                Text(journeyText("hotelInputNote")).font(.footnote).foregroundStyle(.secondary)
-                if !hotelQuery.isEmpty {
-                    journeyAction(journeyText("chooseThisHotel"), systemImage: "checkmark.circle", accent: PlannerTheme.amber) {
-                        showingOtherHotels = false
-                        centerSelectedPlace("focusedHotel")
-                    }
-                    hotelTravelSummary
                 }
             }
             }
@@ -3123,13 +3119,83 @@ private struct PlannerView: View {
         }.preferredColorScheme(.dark)
     }
 
+    // Step 2 of 3: review the whole day (hotel, dinner area, timeline).
+    // Step 3 (the on-the-day guide) is its own tab so each screen stays short.
+    private var planTabContent: some View {
+        VStack(alignment: .leading, spacing: 18) {
+            Text(journeyText("opening")).font(.subheadline).foregroundStyle(.secondary)
+            if language != .ja {
+                Text(journeyText("webTranslationNote")).font(.footnote).foregroundStyle(.secondary)
+            }
+            DisclosureGroup {
+                journeyHotelPicker
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "bed.double.fill")
+                        .font(.title2.bold())
+                        .frame(width: 46, height: 46)
+                        .background(Color.black.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(journeyText("chooseHotel"))
+                            .font(.system(size: 19, weight: .heavy))
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(hotelQuery.isEmpty ? hotelTravelText("chooseNow") : hotelName)
+                            .font(.subheadline.bold())
+                            .lineLimit(2)
+                            .minimumScaleFactor(0.8)
+                    }
+                    Spacer(minLength: 2)
+                    Image(systemName: "hand.tap.fill")
+                        .font(.title3.bold())
+                }
+                .foregroundStyle(Color.black)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 14)
+                .frame(maxWidth: .infinity, minHeight: 82, alignment: .leading)
+                .background(
+                    LinearGradient(
+                        colors: [
+                            Color(red: 0.99, green: 0.83, blue: 0.42),
+                            Color(red: 0.95, green: 0.70, blue: 0.20)
+                        ],
+                        startPoint: .topLeading,
+                        endPoint: .bottomTrailing
+                    ),
+                    in: RoundedRectangle(cornerRadius: 17)
+                )
+                .overlay(RoundedRectangle(cornerRadius: 17)
+                    .stroke(Color.white.opacity(0.75), lineWidth: 1.5))
+                .shadow(color: PlannerTheme.amber.opacity(0.36), radius: 9, y: 4)
+            }
+            .tint(PlannerTheme.amber)
+            .padding(6)
+            .background(journeySurface, in: RoundedRectangle(cornerRadius: 19))
+            DisclosureGroup {
+                dinnerAreaPicker
+            } label: {
+                Label(journeyText("dinnerPlan"), systemImage: "fork.knife")
+                    .font(.headline).foregroundStyle(PlannerTheme.amber)
+            }.padding(12).background(journeySurface, in: RoundedRectangle(cornerRadius: 16))
+            journeyOverview
+            Button { showingSummary = true } label: {
+                Label(ux("summary"), systemImage: "list.bullet.rectangle.portrait")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 54)
+                    .foregroundStyle(.black)
+                    .background(PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 16))
+            }.buttonStyle(.plain)
+            journeyAction(ux("startGuide"), systemImage: "location.north.line.fill", accent: PlannerTheme.cyan) {
+                plannerTab = "guide"
+            }
+        }
+    }
     private var journeyOverview: some View {
         journeyPanel {
             Text(journeyText("order")).font(.title3.bold())
             Text("\(journeyText("finish")) · \(finishTime)").font(.subheadline)
             Text(journeyText("timeEstimate")).font(.caption).foregroundStyle(.secondary)
             ForEach(stages.indices, id: \.self) { index in
-                Button { moveToJourneyStage(index) } label: {
+                Button { moveToJourneyStage(index); plannerTab = "guide" } label: {
                     HStack(alignment: .top, spacing: 12) {
                         Text("\(index + 1)")
                             .font(.subheadline.bold()).frame(width: 32, height: 32)
@@ -3185,6 +3251,12 @@ private struct PlannerView: View {
                     journeyPanel { Text(ux("hotelOptional")) }
                 } else {
                     travelPanel(origin: hotelQuery, destination: venueQuery(selectedVenue(0)), title: journeyText("firstDestination"), fromName: hotelName, toName: venueText(selectedVenue(0), 0))
+                    // The start time is the arrival at the first stop; derive
+                    // when to leave the hotel from the measured first leg.
+                    if let minutes = preferredVerifiedRouteMinutes(routeLegTimes[routeLegKey(origin: hotelQuery, destination: venueQuery(selectedVenue(0)))] ?? [:]) {
+                        Label("\(ux("leaveHotel")) \(time(startMinutes - minutes))", systemImage: "clock.fill")
+                            .font(.headline).foregroundStyle(journeyGold)
+                    }
                 }
                 DisclosureGroup(extra("arrival")) { arrivalCard.padding(.top, 10) }
             case .stop(let index):
@@ -3593,34 +3665,33 @@ private struct PlannerView: View {
         let sameSite = isInternalSiteTransfer(origin: origin, destination: destination)
         let hasOrigin = !(origin ?? "").trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let key = routeLegKey(origin: origin, destination: destination)
+        let best = recommendedMode(key, sameSite: sameSite)
+        let others = (sameSite ? ["walking"] : ["transit", "walking", "taxi"]).filter { $0 != best }
+        // One recommended way is shown large; the others and all notes are
+        // folded away so each leg reads at a glance.
         return VStack(alignment: .leading, spacing: 10) {
-            if !sameSite,
-               let url = mapURL(origin: origin, destination: destination, mode: "transit") {
-                timedRouteLink(CompactPlannerCopy.route("transit", language), url: url,
-                               systemImage: "tram.fill", mode: "transit",
-                               detail: hasOrigin ? legDetail(key, mode: "transit") : nil)
-            }
-            if let url = mapURL(origin: origin, destination: destination, mode: "walking") {
-                timedRouteLink(CompactPlannerCopy.route("walking", language), url: url,
-                               systemImage: "figure.walk", mode: "walking",
-                               detail: hasOrigin ? legDetail(key, mode: "walking") : nil)
-            }
-            if !sameSite,
-               let url = mapURL(origin: origin, destination: destination, mode: "driving") {
-                timedRouteLink(CompactPlannerCopy.route("taxi", language), url: url,
-                               systemImage: "car.fill", mode: "taxi",
-                               detail: hasOrigin ? legDetail(key, mode: "taxi") : nil)
-            }
+            routeModeButton(best, origin: origin, destination: destination, key: key,
+                            hasOrigin: hasOrigin, prominent: true)
             if hasOrigin, routeLegLoading.contains(key) {
                 Text(ux("routeLoading")).font(.caption).foregroundStyle(.secondary)
             }
-            if !sameSite {
-                Text(ux("transitNow")).font(.caption).foregroundStyle(.secondary)
-            }
-            Text(mapDirectionsNote).font(.caption).foregroundStyle(.secondary)
-            if hasOrigin, language == .ja, let issue = routeLegDiagnostics[key] {
-                Text(issue).font(.caption).foregroundStyle(.secondary)
-            }
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 10) {
+                    ForEach(others, id: \.self) { mode in
+                        routeModeButton(mode, origin: origin, destination: destination, key: key,
+                                        hasOrigin: hasOrigin, prominent: false)
+                    }
+                    if !sameSite {
+                        Text(ux("transitNow")).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(mapDirectionsNote).font(.caption).foregroundStyle(.secondary)
+                    if hasOrigin, language == .ja, let issue = routeLegDiagnostics[key] {
+                        Text(issue).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.padding(.top, 8)
+            } label: {
+                Text(ux("moreRoutes")).font(.subheadline.bold())
+            }.foregroundStyle(PlannerTheme.cyan)
             if let origin, !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 DisclosureGroup(language == .ja
                     ? "地図の場所が違う場合はここから変更"
@@ -3634,6 +3705,51 @@ private struct PlannerView: View {
         .task(id: key) {
             guard let origin, hasOrigin else { return }
             await updateRouteLegTimes(origin: origin, destination: destination, key: key)
+        }
+    }
+    // Same rule as the timetable: the faster of train and a walk of up to
+    // 30 minutes; a taxi only when neither exists; transit until known.
+    private func recommendedMode(_ key: String, sameSite: Bool) -> String {
+        if sameSite || routeLegShortWalk.contains(key) { return "walking" }
+        let times = routeLegTimes[key] ?? [:]
+        let transit = times["transit"]?.minutes
+        let walk = times["walking"].flatMap { $0.minutes <= 30 ? $0.minutes : nil }
+        if let walk, walk <= (transit ?? Int.max) { return "walking" }
+        if transit != nil { return "transit" }
+        if times["taxi"] != nil { return "taxi" }
+        return "transit"
+    }
+    @ViewBuilder
+    private func routeModeButton(_ mode: String, origin: String?, destination: String, key: String,
+                                 hasOrigin: Bool, prominent: Bool) -> some View {
+        let title = CompactPlannerCopy.route(mode, language)
+        let symbol = mode == "walking" ? "figure.walk" : mode == "taxi" ? "car.fill" : "tram.fill"
+        let detail = hasOrigin ? legDetail(key, mode: mode) : nil
+        if let url = mapURL(origin: origin, destination: destination,
+                            mode: mode == "taxi" ? "driving" : mode) {
+            if prominent {
+                Button(action: {
+                    presentedMap = PlannerMapRequest(url: localizedMapURL(url), title: title)
+                }) {
+                    HStack(spacing: 12) {
+                        Image(systemName: symbol).font(.title2.bold()).frame(width: 34)
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(ux("recommended")).font(.caption.bold())
+                            Text(title).font(.headline)
+                        }
+                        Spacer(minLength: 4)
+                        if let detail { Text(detail).font(.headline).multilineTextAlignment(.trailing) }
+                        Image(systemName: "chevron.forward").font(.headline)
+                    }
+                    .foregroundStyle(.black)
+                    .padding(.horizontal, 16).padding(.vertical, 12)
+                    .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading)
+                    .background(PlannerTheme.cyan, in: RoundedRectangle(cornerRadius: 16))
+                    .contentShape(RoundedRectangle(cornerRadius: 16))
+                }.buttonStyle(.plain)
+            } else {
+                timedRouteLink(title, url: url, systemImage: symbol, mode: mode, detail: detail)
+            }
         }
     }
     // Minutes for one transport mode, or a "check on map" label once the
@@ -4005,7 +4121,9 @@ private struct PlannerView: View {
 
     private func selectCourse(_ item: DayRoute) {
         // Re-tapping the selected course keeps its hotel, meals and stage.
-        if pickedCourse && routeID == item.id { return }
+        if pickedCourse && routeID == item.id { editingSelection = false; return }
+        editingSelection = false
+        plannerTab = "plan"
         resetHotelSelection()
         resetJourney()
         confirmedRoutePlaces = [:]
@@ -4090,7 +4208,7 @@ private struct PlannerView: View {
                     .font(.title3.bold()).foregroundStyle(PlannerTheme.amber)
                 LazyVGrid(columns: [GridItem(.adaptive(minimum: 105), spacing: 8)], spacing: 8) {
                     ForEach(prefecturesInRegion) { item in
-                        roundChoice(label(item.ja, item.en), symbol: "mappin.and.ellipse",
+                        roundChoice("\(label(item.ja, item.en)) (\(courseCount(in: item.id)))", symbol: "mappin.and.ellipse",
                             selected: pickedPrefecture && prefectureID == item.id, accent: PlannerTheme.violet) {
                             selectPrefecture(item.id)
                         }
