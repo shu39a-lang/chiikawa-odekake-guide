@@ -2254,7 +2254,8 @@ private struct PlannerView: View {
                             translatedGuideLink(extra("rate"), url: url)
                         }
                     }
-                    if let url = locationURL(hotelQuery) {
+                    if let url = (hotelChoice == "suggested" ? selectedSuggestedHotel.flatMap({ hotelInfoURL($0) }) : nil)
+                        ?? locationURL(hotelQuery) {
                         journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse")
                     }
                     hotelTravelSummary
@@ -2318,7 +2319,7 @@ private struct PlannerView: View {
                     if hotel.distance < 0 {
                         Text(hotelTravelText("registeredStay")).font(.caption).foregroundStyle(.secondary)
                     }
-                    if let url = locationURL(hotel.query) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
+                    if let url = hotelInfoURL(hotel) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
                     if let url = hotel.website.flatMap(URL.init(string:)) { translatedGuideLink(extra("rate"), url: url) }
                     if let phone = hotel.phone, let url = URL(string: "tel:\(phone)") { journeyLink("\(extra("call")) · \(phone)", url: url, systemImage: "phone") }
                     journeyAction(isSelected ? hotelTravelText("selectedHotel") : journeyText("chooseThisHotel"), systemImage: "checkmark.circle", accent: PlannerTheme.amber, selected: isSelected) {
@@ -2344,7 +2345,7 @@ private struct PlannerView: View {
                 hotelTravelSummary
                 Text(hotel.address).font(.subheadline).foregroundStyle(.secondary)
                 if let url = hotel.website.flatMap(URL.init(string:)) { translatedGuideLink(extra("rate"), url: url) }
-                if let url = locationURL(hotel.query) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
+                if let url = hotelInfoURL(hotel) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
                 if let phone = hotel.phone, let url = URL(string: "tel:\(phone)") {
                     journeyLink("\(extra("call")) · \(phone)", url: url, systemImage: "phone")
                 }
@@ -3354,7 +3355,7 @@ private struct PlannerView: View {
                 Text(selected.name).font(.headline)
                     .id("focusedLunch")
                 Text(selected.address).font(.subheadline).foregroundStyle(.secondary)
-                if let url = locationURL(selected.query) {
+                if let url = placeInfoURL(name: selected.name, address: selected.address, placeId: selected.placeId) {
                     journeyLink(journeyText("menuHours"), url: url)
                 }
                 routeLinks(origin: anchor, destination: selected.query)
@@ -3374,7 +3375,7 @@ private struct PlannerView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Text(place.name).font(.headline)
                     Text(place.address).font(.subheadline).foregroundStyle(.secondary)
-                    if let url = locationURL(place.query) { journeyLink(journeyText("menuHours"), url: url) }
+                    if let url = placeInfoURL(name: place.name, address: place.address, placeId: place.placeId) { journeyLink(journeyText("menuHours"), url: url) }
                     journeyAction(journeyText(lunchSelection?.id == place.id ? "selectedLunch" : "selectLunch"), systemImage: "checkmark.circle", accent: PlannerTheme.coral, selected: lunchSelection?.id == place.id) {
                         lunchSelection = place
                         showingOtherLunchRestaurants = false
@@ -3405,7 +3406,7 @@ private struct PlannerView: View {
         let origin = CLLocation(latitude:coordinate.latitude,longitude:coordinate.longitude)
         var found: [DinnerPlace] = []
         var used = Set<String>()
-        func append(_ name:String,_ address:String,_ latitude:Double,_ longitude:Double) {
+        func append(_ name:String,_ address:String,_ latitude:Double,_ longitude:Double,_ placeId:String? = nil) {
             guard latitude.isFinite,longitude.isFinite,(-90...90).contains(latitude),
                   (-180...180).contains(longitude), !name.isEmpty else { return }
             let metres=origin.distance(from:CLLocation(latitude:latitude,longitude:longitude))
@@ -3413,10 +3414,10 @@ private struct PlannerView: View {
             let id=String(format:"%@|%.5f|%.5f",name,latitude,longitude)
             guard used.insert(id).inserted else { return }
             found.append(DinnerPlace(id:id,name:name,address:address,
-                latitude:latitude,longitude:longitude,distance:metres))
+                latitude:latitude,longitude:longitude,distance:metres,placeId:placeId))
         }
         let google=await GooglePlacesGateway.shared.restaurants(near:RoutePoint(coordinate))
-        for p in google { append(p.name,p.address,p.lat,p.lng) }
+        for p in google { append(p.name,p.address,p.lat,p.lng,p.id) }
         if found.count < 6 {
             for term in ["レストラン","食事","飲食店"] {
                 guard !Task.isCancelled else { return [] }
@@ -3479,7 +3480,7 @@ private struct PlannerView: View {
                 Text(selected.name).font(.headline)
                     .id("focusedDinner")
                 Text(selected.address).font(.subheadline).foregroundStyle(.secondary)
-                if let url = locationURL(selected.query) {
+                if let url = placeInfoURL(name: selected.name, address: selected.address, placeId: selected.placeId) {
                     journeyLink(journeyText("menuHours"), url: url)
                 }
                 routeLinks(origin: dinnerNearHotel ? hotelQuery : venueQuery(lastVenue),
@@ -3506,7 +3507,7 @@ private struct PlannerView: View {
                     Text(place.name).font(.headline)
                     Text(place.address).font(.subheadline).foregroundStyle(.secondary)
                     // Distance is intentionally hidden; route minutes belong in the transfer card.
-                    if let url = locationURL(place.query) { journeyLink(journeyText("menuHours"), url: url) }
+                    if let url = placeInfoURL(name: place.name, address: place.address, placeId: place.placeId) { journeyLink(journeyText("menuHours"), url: url) }
                     journeyAction(journeyText(dinnerSelection?.id == place.id ? "selectedDinner" : "selectDinner"), systemImage: dinnerSelection?.id == place.id ? "checkmark.circle.fill" : "fork.knife", accent: PlannerTheme.coral, selected: dinnerSelection?.id == place.id) {
                         dinnerSelection = place
                         showingOtherDinnerRestaurants = false
@@ -3619,6 +3620,27 @@ private struct PlannerView: View {
         var parts = URLComponents(string: "https://www.google.com/maps/dir/")
         parts?.queryItems = items
         return parts?.url.map { GoogleMapsLocale.localize($0, language: language) }
+    }
+    // Opens the business's own Google Maps page (hours, prices, menu,
+    // reviews), not a bare pin: search by name + address, and pin the exact
+    // place with its Google place ID when one is known.
+    private func placeInfoURL(name: String, address: String, placeId: String?) -> URL? {
+        let text = [name, address].map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+        guard !text.isEmpty else { return nil }
+        let query = text.count == 2 && text[1].contains(text[0]) ? text[1] : text.joined(separator: " ")
+        var items = [URLQueryItem(name: "api", value: "1"), URLQueryItem(name: "query", value: query)]
+        if let placeId, placeId.range(of: "^[A-Za-z0-9_-]{8,300}$", options: .regularExpression) != nil {
+            items.append(URLQueryItem(name: "query_place_id", value: placeId))
+        }
+        var parts = URLComponents(string: "https://www.google.com/maps/search/")
+        parts?.queryItems = items
+        return parts?.url.map { GoogleMapsLocale.localize($0, language: language) }
+    }
+    private func hotelInfoURL(_ hotel: HotelSuggestion) -> URL? {
+        // Google results use the place ID as their id; Apple/verified ones do not.
+        let googleID = hotel.id.contains("|") ? nil : hotel.id
+        return placeInfoURL(name: hotel.name, address: hotel.address, placeId: googleID)
     }
     private func locationURL(_ query: String) -> URL? {
         var parts = URLComponents(string: "https://www.google.com/maps/search/")
@@ -6051,6 +6073,7 @@ private struct DinnerPlace: Identifiable, Codable {
     let latitude: Double
     let longitude: Double
     let distance: Double
+    var placeId: String? = nil
     var query: String { "\(latitude),\(longitude)" }
 }
 
