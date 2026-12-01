@@ -8504,26 +8504,39 @@ private enum RegisteredStays {
     ]
 }
 
+
 // MARK: - Multi-day trip planner (MULTI_DAY_TRIP_20261201)
-// Builds a whole-trip plan from the arrival airport, the departure airport, the
-// number of days and the places the traveller wants to visit. Travel hours are
-// used only internally to order the places and fit them into days; the screen
-// never shows a synthesized duration and links to the map for real times.
+// The traveller names the attractions they want to see (searched on the map or
+// picked from a list of popular spots). The planner finds where each one is,
+// orders them from the arrival airport to the departure airport, and spreads
+// them over the trip days with an overnight area for each night. Travel hours
+// are used only internally; the screen links to the map for real times.
 
 private struct TripPlace: Identifiable, Hashable, Codable {
     let id: String
     let nameJa: String
     let nameEn: String
+    let areaJa: String
+    let areaEn: String
     let lat: Double
     let lng: Double
     let region: String
-    // Recommended sightseeing time in days (0.5 = half a day).
-    let stay: Double
+    // Typical visit length in hours (0 for airports).
+    let hours: Double
+    // Keyword used to find the photo and description on Wikipedia.
+    let wiki: String
 
     func name(_ language: GuideLanguage) -> String {
         switch language {
         case .ja, .zh, .zht: return nameJa
         default: return nameEn
+        }
+    }
+
+    func area(_ language: GuideLanguage) -> String {
+        switch language {
+        case .ja, .zh, .zht: return areaJa
+        default: return areaEn
         }
     }
 }
@@ -8544,89 +8557,158 @@ private enum TripStep {
 private struct TripPlanResult {
     let days: [[TripStep]]
     let skipped: [TripPlace]
-    let stays: [String: Double]
     let visitedCount: Int
 }
 
 private enum TripCatalog {
-    static let regionOrder = ["hokkaido", "tohoku", "kanto", "chubu", "kansai", "chugoku", "shikoku", "kyushu", "okinawa"]
+    static let regionOrder = ["hokkaido", "tohoku", "kanto", "chubu", "kansai", "chugoku", "kyushu", "okinawa"]
 
-    private static func place(_ id: String, _ ja: String, _ en: String, _ lat: Double, _ lng: Double, _ region: String, _ stay: Double) -> TripPlace {
-        TripPlace(id: id, nameJa: ja, nameEn: en, lat: lat, lng: lng, region: region, stay: stay)
+    static func spots(in region: String) -> [TripPlace] { spots.filter { $0.region == region } }
+
+    private static func spot(_ id: String, _ ja: String, _ en: String, _ areaJa: String, _ areaEn: String,
+                             _ lat: Double, _ lng: Double, _ region: String, _ hours: Double, _ wiki: String) -> TripPlace {
+        TripPlace(id: id, nameJa: ja, nameEn: en, areaJa: areaJa, areaEn: areaEn,
+                  lat: lat, lng: lng, region: region, hours: hours, wiki: wiki)
+    }
+
+    private static func airport(_ id: String, _ ja: String, _ en: String, _ lat: Double, _ lng: Double, _ region: String) -> TripPlace {
+        TripPlace(id: id, nameJa: ja, nameEn: en, areaJa: ja, areaEn: en, lat: lat, lng: lng, region: region, hours: 0, wiki: ja)
     }
 
     static let airports: [TripPlace] = [
-        place("nrt", "成田空港", "Narita Airport (NRT)", 35.772, 140.393, "kanto", 0),
-        place("hnd", "羽田空港", "Haneda Airport (HND)", 35.549, 139.780, "kanto", 0),
-        place("kix", "関西空港", "Kansai Airport (KIX)", 34.434, 135.244, "kansai", 0),
-        place("itm", "大阪（伊丹）空港", "Osaka Itami Airport (ITM)", 34.785, 135.438, "kansai", 0),
-        place("ngo", "中部国際空港（名古屋）", "Chubu Centrair Airport, Nagoya (NGO)", 34.858, 136.805, "chubu", 0),
-        place("cts", "新千歳空港（札幌）", "New Chitose Airport, Sapporo (CTS)", 42.775, 141.692, "hokkaido", 0),
-        place("fuk", "福岡空港", "Fukuoka Airport (FUK)", 33.585, 130.451, "kyushu", 0),
-        place("oka", "那覇空港（沖縄）", "Naha Airport, Okinawa (OKA)", 26.206, 127.646, "okinawa", 0),
-        place("sdj", "仙台空港", "Sendai Airport (SDJ)", 38.139, 140.917, "tohoku", 0),
-        place("hkd", "函館空港", "Hakodate Airport (HKD)", 41.770, 140.822, "hokkaido", 0),
-        place("kij", "新潟空港", "Niigata Airport (KIJ)", 37.956, 139.121, "chubu", 0),
-        place("kmq", "小松空港（金沢）", "Komatsu Airport, Kanazawa (KMQ)", 36.395, 136.407, "chubu", 0),
-        place("ukb", "神戸空港", "Kobe Airport (UKB)", 34.633, 135.224, "kansai", 0),
-        place("okj", "岡山空港", "Okayama Airport (OKJ)", 34.757, 133.855, "chugoku", 0),
-        place("hij", "広島空港", "Hiroshima Airport (HIJ)", 34.436, 132.919, "chugoku", 0),
-        place("tak", "高松空港", "Takamatsu Airport (TAK)", 34.214, 134.016, "shikoku", 0),
-        place("myj", "松山空港", "Matsuyama Airport (MYJ)", 33.827, 132.700, "shikoku", 0),
-        place("ngs", "長崎空港", "Nagasaki Airport (NGS)", 32.917, 129.914, "kyushu", 0),
-        place("kmj", "熊本空港", "Kumamoto Airport (KMJ)", 32.837, 130.855, "kyushu", 0),
-        place("koj", "鹿児島空港", "Kagoshima Airport (KOJ)", 31.803, 130.719, "kyushu", 0)
+        airport("nrt", "成田空港", "Narita Airport (NRT)", 35.772, 140.393, "kanto"),
+        airport("hnd", "羽田空港", "Haneda Airport (HND)", 35.549, 139.780, "kanto"),
+        airport("kix", "関西空港", "Kansai Airport (KIX)", 34.434, 135.244, "kansai"),
+        airport("itm", "大阪（伊丹）空港", "Osaka Itami Airport (ITM)", 34.785, 135.438, "kansai"),
+        airport("ngo", "中部国際空港（名古屋）", "Chubu Centrair Airport, Nagoya (NGO)", 34.858, 136.805, "chubu"),
+        airport("cts", "新千歳空港（札幌）", "New Chitose Airport, Sapporo (CTS)", 42.775, 141.692, "hokkaido"),
+        airport("fuk", "福岡空港", "Fukuoka Airport (FUK)", 33.585, 130.451, "kyushu"),
+        airport("oka", "那覇空港（沖縄）", "Naha Airport, Okinawa (OKA)", 26.206, 127.646, "okinawa"),
+        airport("sdj", "仙台空港", "Sendai Airport (SDJ)", 38.139, 140.917, "tohoku"),
+        airport("hkd", "函館空港", "Hakodate Airport (HKD)", 41.770, 140.822, "hokkaido"),
+        airport("kij", "新潟空港", "Niigata Airport (KIJ)", 37.956, 139.121, "chubu"),
+        airport("kmq", "小松空港（金沢）", "Komatsu Airport, Kanazawa (KMQ)", 36.395, 136.407, "chubu"),
+        airport("ukb", "神戸空港", "Kobe Airport (UKB)", 34.633, 135.224, "kansai"),
+        airport("okj", "岡山空港", "Okayama Airport (OKJ)", 34.757, 133.855, "chugoku"),
+        airport("hij", "広島空港", "Hiroshima Airport (HIJ)", 34.436, 132.919, "chugoku"),
+        airport("tak", "高松空港", "Takamatsu Airport (TAK)", 34.214, 134.016, "chugoku"),
+        airport("myj", "松山空港", "Matsuyama Airport (MYJ)", 33.827, 132.700, "chugoku"),
+        airport("ngs", "長崎空港", "Nagasaki Airport (NGS)", 32.917, 129.914, "kyushu"),
+        airport("kmj", "熊本空港", "Kumamoto Airport (KMJ)", 32.837, 130.855, "kyushu"),
+        airport("koj", "鹿児島空港", "Kagoshima Airport (KOJ)", 31.803, 130.719, "kyushu")
     ]
 
-    static let destinations: [TripPlace] = [
-        place("sapporo", "札幌", "Sapporo", 43.069, 141.351, "hokkaido", 1.0),
-        place("otaru", "小樽", "Otaru", 43.197, 140.994, "hokkaido", 0.5),
-        place("furano", "富良野・美瑛", "Furano & Biei", 43.342, 142.383, "hokkaido", 1.0),
-        place("noboribetsu", "登別温泉", "Noboribetsu Onsen", 42.492, 141.144, "hokkaido", 1.0),
-        place("hakodate", "函館", "Hakodate", 41.773, 140.726, "hokkaido", 1.0),
-        place("aomori", "青森", "Aomori", 40.829, 140.734, "tohoku", 1.0),
-        place("kakunodate", "角館", "Kakunodate", 39.594, 140.563, "tohoku", 0.5),
-        place("hiraizumi", "平泉", "Hiraizumi", 38.987, 141.114, "tohoku", 0.5),
-        place("sendai", "仙台", "Sendai", 38.260, 140.882, "tohoku", 0.5),
-        place("matsushima", "松島", "Matsushima", 38.369, 141.064, "tohoku", 0.5),
-        place("ginzan", "銀山温泉", "Ginzan Onsen", 38.570, 140.530, "tohoku", 1.0),
-        place("aizu", "会津若松", "Aizu-Wakamatsu", 37.495, 139.930, "tohoku", 1.0),
-        place("tokyo", "東京", "Tokyo", 35.681, 139.767, "kanto", 2.0),
-        place("yokohama", "横浜", "Yokohama", 35.454, 139.638, "kanto", 0.5),
-        place("kamakura", "鎌倉", "Kamakura", 35.319, 139.550, "kanto", 1.0),
-        place("hakone", "箱根", "Hakone", 35.233, 139.107, "kanto", 1.0),
-        place("nikko", "日光", "Nikko", 36.750, 139.599, "kanto", 1.0),
-        place("kawagoe", "川越", "Kawagoe", 35.925, 139.486, "kanto", 0.5),
-        place("kusatsu", "草津温泉", "Kusatsu Onsen", 36.622, 138.596, "kanto", 1.0),
-        place("fuji", "富士山・河口湖", "Mt. Fuji & Lake Kawaguchiko", 35.500, 138.765, "chubu", 1.0),
-        place("karuizawa", "軽井沢", "Karuizawa", 36.343, 138.635, "chubu", 1.0),
-        place("matsumoto", "松本", "Matsumoto", 36.238, 137.969, "chubu", 1.0),
-        place("takayama", "高山", "Takayama", 36.146, 137.252, "chubu", 1.0),
-        place("shirakawago", "白川郷", "Shirakawa-go", 36.257, 136.906, "chubu", 0.5),
-        place("kanazawa", "金沢", "Kanazawa", 36.578, 136.648, "chubu", 1.0),
-        place("nagoya", "名古屋", "Nagoya", 35.170, 136.882, "chubu", 1.0),
-        place("ise", "伊勢", "Ise", 34.455, 136.725, "kansai", 1.0),
-        place("kyoto", "京都", "Kyoto", 34.985, 135.758, "kansai", 2.0),
-        place("nara", "奈良", "Nara", 34.685, 135.805, "kansai", 1.0),
-        place("osaka", "大阪", "Osaka", 34.702, 135.496, "kansai", 1.5),
-        place("kobe", "神戸", "Kobe", 34.690, 135.196, "kansai", 0.5),
-        place("himeji", "姫路", "Himeji", 34.839, 134.694, "kansai", 0.5),
-        place("koyasan", "高野山", "Mount Koya (Koyasan)", 34.213, 135.586, "kansai", 1.0),
-        place("kurashiki", "倉敷", "Kurashiki", 34.601, 133.772, "chugoku", 0.5),
-        place("hiroshima", "広島", "Hiroshima", 34.397, 132.475, "chugoku", 1.0),
-        place("miyajima", "宮島", "Miyajima", 34.296, 132.320, "chugoku", 0.5),
-        place("naoshima", "直島", "Naoshima", 34.460, 133.995, "shikoku", 1.0),
-        place("takamatsu", "高松", "Takamatsu", 34.350, 134.047, "shikoku", 0.5),
-        place("matsuyama", "松山・道後温泉", "Matsuyama & Dogo Onsen", 33.852, 132.786, "shikoku", 1.0),
-        place("fukuoka", "福岡", "Fukuoka", 33.590, 130.420, "kyushu", 1.0),
-        place("nagasaki", "長崎", "Nagasaki", 32.750, 129.877, "kyushu", 1.0),
-        place("kumamoto", "熊本", "Kumamoto", 32.806, 130.706, "kyushu", 0.5),
-        place("aso", "阿蘇", "Mt. Aso", 32.884, 131.104, "kyushu", 1.0),
-        place("yufuin", "由布院", "Yufuin", 33.265, 131.355, "kyushu", 0.5),
-        place("beppu", "別府", "Beppu", 33.280, 131.500, "kyushu", 1.0),
-        place("kagoshima", "鹿児島", "Kagoshima", 31.584, 130.541, "kyushu", 1.0),
-        place("naha", "那覇（沖縄本島）", "Naha (Okinawa Main Island)", 26.212, 127.679, "okinawa", 2.0),
-        place("ishigaki", "石垣島", "Ishigaki Island", 24.340, 124.156, "okinawa", 2.0)
+    // About 100 popular attractions often shared on social media and in travel guides.
+    static let spots: [TripPlace] = [
+        spot("aoiike", "美瑛 青い池", "Shirogane Blue Pond, Biei", "北海道 美瑛町", "Biei, Hokkaido", 43.4945, 142.6140, "hokkaido", 1.0, "青い池"),
+        spot("tomita", "ファーム富田（ラベンダー畑）", "Farm Tomita lavender fields", "北海道 中富良野町", "Nakafurano, Hokkaido", 43.4186, 142.4258, "hokkaido", 1.5, "ファーム富田"),
+        spot("asahiyama", "旭山動物園", "Asahiyama Zoo", "北海道 旭川市", "Asahikawa, Hokkaido", 43.7686, 142.4800, "hokkaido", 2.5, "旭川市旭山動物園"),
+        spot("otarucanal", "小樽運河", "Otaru Canal", "北海道 小樽市", "Otaru, Hokkaido", 43.1990, 141.0020, "hokkaido", 1.5, "小樽運河"),
+        spot("odori", "札幌 大通公園・時計台", "Odori Park & Clock Tower, Sapporo", "北海道 札幌市", "Sapporo, Hokkaido", 43.0605, 141.3500, "hokkaido", 1.5, "大通公園"),
+        spot("hakodateyama", "函館山の夜景", "Mount Hakodate night view", "北海道 函館市", "Hakodate, Hokkaido", 41.7590, 140.7040, "hokkaido", 1.5, "函館山"),
+        spot("goryokaku", "五稜郭", "Goryokaku Fort", "北海道 函館市", "Hakodate, Hokkaido", 41.7969, 140.7570, "hokkaido", 1.5, "五稜郭"),
+        spot("noboribetsu", "登別 地獄谷", "Noboribetsu Jigokudani", "北海道 登別市", "Noboribetsu, Hokkaido", 42.4960, 141.1480, "hokkaido", 1.0, "登別温泉"),
+        spot("shiretoko", "知床五湖", "Shiretoko Five Lakes", "北海道 斜里町", "Shari, Hokkaido", 44.1240, 145.0930, "hokkaido", 2.0, "知床五湖"),
+        spot("ginzan", "銀山温泉", "Ginzan Onsen", "山形県 尾花沢市", "Obanazawa, Yamagata", 38.5700, 140.5300, "tohoku", 2.0, "銀山温泉"),
+        spot("yamadera", "山寺（立石寺）", "Yamadera (Risshakuji)", "山形県 山形市", "Yamagata City", 38.3130, 140.4370, "tohoku", 2.0, "立石寺"),
+        spot("chusonji", "中尊寺 金色堂", "Chusonji Temple", "岩手県 平泉町", "Hiraizumi, Iwate", 39.0010, 141.1000, "tohoku", 1.5, "中尊寺"),
+        spot("matsushima", "松島", "Matsushima Bay", "宮城県 松島町", "Matsushima, Miyagi", 38.3700, 141.0640, "tohoku", 2.0, "松島"),
+        spot("oirase", "奥入瀬渓流", "Oirase Gorge", "青森県 十和田市", "Towada, Aomori", 40.5350, 140.9500, "tohoku", 2.0, "奥入瀬渓流"),
+        spot("hirosakijo", "弘前城", "Hirosaki Castle", "青森県 弘前市", "Hirosaki, Aomori", 40.6080, 140.4640, "tohoku", 1.5, "弘前城"),
+        spot("kakunodate", "角館 武家屋敷通り", "Kakunodate Samurai District", "秋田県 仙北市", "Semboku, Akita", 39.5980, 140.5620, "tohoku", 1.5, "角館 武家屋敷"),
+        spot("ouchijuku", "大内宿", "Ouchi-juku", "福島県 下郷町", "Shimogo, Fukushima", 37.3320, 139.8610, "tohoku", 1.5, "大内宿"),
+        spot("tsurugajo", "会津若松 鶴ヶ城", "Tsuruga Castle, Aizu", "福島県 会津若松市", "Aizu-Wakamatsu, Fukushima", 37.4877, 139.9298, "tohoku", 1.5, "会津若松城"),
+        spot("sensoji", "浅草寺・雷門", "Sensoji Temple & Kaminarimon", "東京都 台東区浅草", "Asakusa, Tokyo", 35.7148, 139.7967, "kanto", 1.5, "浅草寺"),
+        spot("skytree", "東京スカイツリー", "Tokyo Skytree", "東京都 墨田区押上", "Oshiage, Tokyo", 35.7101, 139.8107, "kanto", 1.5, "東京スカイツリー"),
+        spot("tokyotower", "東京タワー", "Tokyo Tower", "東京都 港区芝公園", "Shibakoen, Tokyo", 35.6586, 139.7454, "kanto", 1.0, "東京タワー"),
+        spot("shibuya", "渋谷スクランブル交差点・SHIBUYA SKY", "Shibuya Crossing & SHIBUYA SKY", "東京都 渋谷区", "Shibuya, Tokyo", 35.6595, 139.7005, "kanto", 1.5, "渋谷スクランブル交差点"),
+        spot("teamlab", "チームラボプラネッツ", "teamLab Planets", "東京都 江東区豊洲", "Toyosu, Tokyo", 35.6491, 139.7898, "kanto", 2.0, "チームラボプラネッツ TOKYO DMM"),
+        spot("meiji", "明治神宮・原宿 竹下通り", "Meiji Jingu & Takeshita Street", "東京都 渋谷区原宿", "Harajuku, Tokyo", 35.6764, 139.6993, "kanto", 1.5, "明治神宮"),
+        spot("tsukiji", "築地場外市場", "Tsukiji Outer Market", "東京都 中央区築地", "Tsukiji, Tokyo", 35.6655, 139.7707, "kanto", 1.5, "築地場外市場"),
+        spot("akihabara", "秋葉原", "Akihabara", "東京都 千代田区", "Akihabara, Tokyo", 35.6984, 139.7731, "kanto", 1.5, "秋葉原"),
+        spot("ueno", "上野公園", "Ueno Park", "東京都 台東区", "Ueno, Tokyo", 35.7155, 139.7730, "kanto", 1.5, "上野恩賜公園"),
+        spot("disney", "東京ディズニーリゾート", "Tokyo Disney Resort", "千葉県 浦安市", "Urayasu, Chiba", 35.6329, 139.8804, "kanto", 8.0, "東京ディズニーリゾート"),
+        spot("chinatown", "横浜中華街", "Yokohama Chinatown", "神奈川県 横浜市", "Yokohama, Kanagawa", 35.4428, 139.6460, "kanto", 1.5, "横浜中華街"),
+        spot("minatomirai", "横浜みなとみらい", "Minato Mirai, Yokohama", "神奈川県 横浜市", "Yokohama, Kanagawa", 35.4560, 139.6320, "kanto", 1.5, "みなとみらい21"),
+        spot("kamakura", "鎌倉大仏・鶴岡八幡宮", "Great Buddha & Tsurugaoka Hachimangu, Kamakura", "神奈川県 鎌倉市", "Kamakura, Kanagawa", 35.3168, 139.5357, "kanto", 2.0, "鎌倉大仏"),
+        spot("kamakurakoko", "鎌倉高校前駅の踏切", "Kamakura-Kokomae railway crossing", "神奈川県 鎌倉市", "Kamakura, Kanagawa", 35.3069, 139.5003, "kanto", 0.5, "鎌倉高校前駅"),
+        spot("enoshima", "江の島", "Enoshima Island", "神奈川県 藤沢市", "Fujisawa, Kanagawa", 35.2995, 139.4800, "kanto", 2.0, "江の島"),
+        spot("owakudani", "箱根 大涌谷", "Owakudani, Hakone", "神奈川県 箱根町", "Hakone, Kanagawa", 35.2440, 139.0190, "kanto", 1.5, "大涌谷"),
+        spot("nikko", "日光東照宮", "Nikko Toshogu Shrine", "栃木県 日光市", "Nikko, Tochigi", 36.7580, 139.5990, "kanto", 2.0, "日光東照宮"),
+        spot("kawagoe", "川越 時の鐘・菓子屋横丁", "Kawagoe Little Edo", "埼玉県 川越市", "Kawagoe, Saitama", 35.9253, 139.4858, "kanto", 2.0, "時の鐘 (川越市)"),
+        spot("kusatsu", "草津温泉 湯畑", "Kusatsu Onsen Yubatake", "群馬県 草津町", "Kusatsu, Gunma", 36.6225, 138.5960, "kanto", 1.5, "草津温泉"),
+        spot("hitachi", "国営ひたち海浜公園", "Hitachi Seaside Park", "茨城県 ひたちなか市", "Hitachinaka, Ibaraki", 36.4020, 140.5940, "kanto", 2.0, "国営ひたち海浜公園"),
+        spot("chureito", "新倉山浅間公園（忠霊塔と富士山）", "Chureito Pagoda & Mt. Fuji", "山梨県 富士吉田市", "Fujiyoshida, Yamanashi", 35.5011, 138.8015, "chubu", 1.5, "新倉山浅間公園"),
+        spot("oishi", "河口湖 大石公園", "Oishi Park, Lake Kawaguchiko", "山梨県 富士河口湖町", "Lake Kawaguchiko, Yamanashi", 35.5260, 138.7440, "chubu", 1.0, "河口湖"),
+        spot("atami", "熱海", "Atami Onsen", "静岡県 熱海市", "Atami, Shizuoka", 35.0960, 139.0740, "chubu", 2.0, "熱海温泉"),
+        spot("shirakawago", "白川郷 合掌造り集落", "Shirakawa-go village", "岐阜県 白川村", "Shirakawa, Gifu", 36.2570, 136.9060, "chubu", 2.0, "白川郷"),
+        spot("takayama", "飛騨高山 古い町並", "Takayama Old Town", "岐阜県 高山市", "Takayama, Gifu", 36.1405, 137.2600, "chubu", 2.0, "高山市三町伝統的建造物群保存地区"),
+        spot("kenrokuen", "兼六園・金沢21世紀美術館", "Kenrokuen & 21st Century Museum", "石川県 金沢市", "Kanazawa, Ishikawa", 36.5620, 136.6626, "chubu", 2.5, "兼六園"),
+        spot("higashichaya", "金沢 ひがし茶屋街", "Higashi Chaya District, Kanazawa", "石川県 金沢市", "Kanazawa, Ishikawa", 36.5725, 136.6670, "chubu", 1.0, "ひがし茶屋街"),
+        spot("matsumotojo", "松本城", "Matsumoto Castle", "長野県 松本市", "Matsumoto, Nagano", 36.2387, 137.9690, "chubu", 1.5, "松本城"),
+        spot("zenkoji", "善光寺", "Zenkoji Temple", "長野県 長野市", "Nagano City", 36.6616, 138.1878, "chubu", 1.5, "善光寺"),
+        spot("snowmonkey", "地獄谷野猿公苑（スノーモンキー）", "Jigokudani Snow Monkey Park", "長野県 山ノ内町", "Yamanouchi, Nagano", 36.7327, 138.4627, "chubu", 2.0, "地獄谷野猿公苑"),
+        spot("karuizawa", "軽井沢", "Karuizawa", "長野県 軽井沢町", "Karuizawa, Nagano", 36.3480, 138.6350, "chubu", 2.0, "軽井沢"),
+        spot("kamikochi", "上高地", "Kamikochi", "長野県 松本市", "Kamikochi, Nagano", 36.2510, 137.6380, "chubu", 3.0, "上高地"),
+        spot("tsumago", "妻籠宿", "Tsumago-juku", "長野県 南木曽町", "Nagiso, Nagano", 35.5770, 137.5960, "chubu", 1.5, "妻籠宿"),
+        spot("alpine", "立山黒部アルペンルート", "Tateyama Kurobe Alpine Route", "富山県 立山町", "Tateyama, Toyama", 36.5770, 137.6200, "chubu", 6.0, "立山黒部アルペンルート"),
+        spot("kurobe", "黒部峡谷トロッコ電車", "Kurobe Gorge Railway", "富山県 黒部市", "Kurobe, Toyama", 36.8190, 137.5840, "chubu", 3.0, "黒部峡谷鉄道"),
+        spot("nagoyajo", "名古屋城", "Nagoya Castle", "愛知県 名古屋市", "Nagoya, Aichi", 35.1856, 136.8990, "chubu", 1.5, "名古屋城"),
+        spot("fushimi", "伏見稲荷大社（千本鳥居）", "Fushimi Inari Taisha", "京都府 京都市伏見区", "Fushimi, Kyoto", 34.9671, 135.7727, "kansai", 2.0, "伏見稲荷大社"),
+        spot("kiyomizu", "清水寺", "Kiyomizu-dera Temple", "京都府 京都市東山区", "Higashiyama, Kyoto", 34.9949, 135.7850, "kansai", 1.5, "清水寺"),
+        spot("arashiyama", "嵐山 竹林の小径・渡月橋", "Arashiyama Bamboo Grove & Togetsukyo", "京都府 京都市右京区", "Arashiyama, Kyoto", 35.0170, 135.6713, "kansai", 2.0, "嵐山"),
+        spot("kinkakuji", "金閣寺", "Kinkakuji (Golden Pavilion)", "京都府 京都市北区", "Kita, Kyoto", 35.0394, 135.7292, "kansai", 1.0, "鹿苑寺"),
+        spot("ginkakuji", "銀閣寺・哲学の道", "Ginkakuji & Philosopher's Path", "京都府 京都市左京区", "Sakyo, Kyoto", 35.0270, 135.7982, "kansai", 1.5, "慈照寺"),
+        spot("gion", "祇園・花見小路", "Gion & Hanamikoji Street", "京都府 京都市東山区", "Gion, Kyoto", 35.0037, 135.7752, "kansai", 1.5, "祇園"),
+        spot("byodoin", "宇治 平等院", "Byodoin Temple, Uji", "京都府 宇治市", "Uji, Kyoto", 34.8893, 135.8077, "kansai", 1.5, "平等院"),
+        spot("amanohashidate", "天橋立", "Amanohashidate", "京都府 宮津市", "Miyazu, Kyoto", 35.5700, 135.1900, "kansai", 2.0, "天橋立"),
+        spot("nara", "奈良公園・東大寺", "Nara Park & Todaiji", "奈良県 奈良市", "Nara City", 34.6890, 135.8398, "kansai", 2.5, "東大寺"),
+        spot("dotonbori", "道頓堀・グリコサイン", "Dotonbori & Glico sign", "大阪府 大阪市中央区", "Namba, Osaka", 34.6687, 135.5013, "kansai", 1.5, "道頓堀"),
+        spot("shinsekai", "新世界・通天閣", "Shinsekai & Tsutenkaku", "大阪府 大阪市浪速区", "Naniwa, Osaka", 34.6525, 135.5063, "kansai", 1.5, "通天閣"),
+        spot("usj", "ユニバーサル・スタジオ・ジャパン", "Universal Studios Japan", "大阪府 大阪市此花区", "Konohana, Osaka", 34.6654, 135.4323, "kansai", 8.0, "ユニバーサル・スタジオ・ジャパン"),
+        spot("osakajo", "大阪城", "Osaka Castle", "大阪府 大阪市中央区", "Chuo, Osaka", 34.6873, 135.5262, "kansai", 1.5, "大阪城"),
+        spot("kaiyukan", "海遊館", "Osaka Aquarium Kaiyukan", "大阪府 大阪市港区", "Minato, Osaka", 34.6545, 135.4290, "kansai", 2.0, "海遊館"),
+        spot("himejijo", "姫路城", "Himeji Castle", "兵庫県 姫路市", "Himeji, Hyogo", 34.8394, 134.6939, "kansai", 2.0, "姫路城"),
+        spot("kobe", "神戸 北野異人館・ハーバーランド", "Kobe Kitano & Harborland", "兵庫県 神戸市", "Kobe, Hyogo", 34.6990, 135.1900, "kansai", 2.0, "北野町山本通"),
+        spot("koyasan", "高野山 奥之院", "Koyasan Okunoin", "和歌山県 高野町", "Koya, Wakayama", 34.2190, 135.6000, "kansai", 3.0, "高野山"),
+        spot("nachi", "那智の滝・熊野那智大社", "Nachi Falls & Kumano Nachi Taisha", "和歌山県 那智勝浦町", "Nachikatsuura, Wakayama", 33.6750, 135.8880, "kansai", 1.5, "那智滝"),
+        spot("adventure", "白浜 アドベンチャーワールド", "Adventure World, Shirahama", "和歌山県 白浜町", "Shirahama, Wakayama", 33.6720, 135.3720, "kansai", 5.0, "アドベンチャーワールド"),
+        spot("ise", "伊勢神宮 内宮・おかげ横丁", "Ise Grand Shrine (Naiku)", "三重県 伊勢市", "Ise, Mie", 34.4550, 136.7250, "kansai", 2.5, "伊勢神宮"),
+        spot("itsukushima", "厳島神社（宮島）", "Itsukushima Shrine, Miyajima", "広島県 廿日市市宮島", "Miyajima, Hiroshima", 34.2959, 132.3199, "chugoku", 3.0, "厳島神社"),
+        spot("peacepark", "原爆ドーム・平和記念公園", "Atomic Bomb Dome & Peace Park", "広島県 広島市", "Hiroshima City", 34.3955, 132.4536, "chugoku", 2.0, "原爆ドーム"),
+        spot("kurashiki", "倉敷美観地区", "Kurashiki Bikan Historical Quarter", "岡山県 倉敷市", "Kurashiki, Okayama", 34.5955, 133.7717, "chugoku", 2.0, "倉敷美観地区"),
+        spot("korakuen", "岡山後楽園", "Okayama Korakuen Garden", "岡山県 岡山市", "Okayama City", 34.6676, 133.9351, "chugoku", 1.0, "後楽園 (岡山市)"),
+        spot("izumo", "出雲大社", "Izumo Taisha Shrine", "島根県 出雲市", "Izumo, Shimane", 35.4020, 132.6850, "chugoku", 1.5, "出雲大社"),
+        spot("tottori", "鳥取砂丘", "Tottori Sand Dunes", "鳥取県 鳥取市", "Tottori City", 35.5410, 134.2310, "chugoku", 1.5, "鳥取砂丘"),
+        spot("akiyoshi", "秋芳洞・秋吉台", "Akiyoshido Cave & Akiyoshidai", "山口県 美祢市", "Mine, Yamaguchi", 34.2300, 131.3020, "chugoku", 2.0, "秋芳洞"),
+        spot("naoshima", "直島 地中美術館", "Chichu Art Museum, Naoshima", "香川県 直島町", "Naoshima, Kagawa", 34.4500, 133.9890, "chugoku", 3.0, "地中美術館"),
+        spot("konpira", "金刀比羅宮（こんぴらさん）", "Kotohiragu Shrine (Konpira-san)", "香川県 琴平町", "Kotohira, Kagawa", 34.1840, 133.8090, "chugoku", 2.0, "金刀比羅宮"),
+        spot("naruto", "鳴門の渦潮", "Naruto Whirlpools", "徳島県 鳴門市", "Naruto, Tokushima", 34.2380, 134.6500, "chugoku", 1.5, "鳴門の渦潮"),
+        spot("kazurabashi", "祖谷のかずら橋", "Iya Kazurabashi Vine Bridge", "徳島県 三好市", "Miyoshi, Tokushima", 33.8750, 133.8350, "chugoku", 1.5, "祖谷のかずら橋"),
+        spot("dogo", "道後温泉本館", "Dogo Onsen Honkan", "愛媛県 松山市", "Matsuyama, Ehime", 33.8520, 132.7860, "chugoku", 1.5, "道後温泉"),
+        spot("katsurahama", "高知 桂浜", "Katsurahama Beach, Kochi", "高知県 高知市", "Kochi City", 33.4970, 133.5740, "chugoku", 1.0, "桂浜"),
+        spot("dazaifu", "太宰府天満宮", "Dazaifu Tenmangu", "福岡県 太宰府市", "Dazaifu, Fukuoka", 33.5215, 130.5350, "kyushu", 1.5, "太宰府天満宮"),
+        spot("yatai", "博多・中洲の屋台", "Nakasu yatai food stalls", "福岡県 福岡市", "Fukuoka City", 33.5930, 130.4050, "kyushu", 1.5, "中洲"),
+        spot("mojiko", "門司港レトロ", "Mojiko Retro", "福岡県 北九州市", "Kitakyushu, Fukuoka", 33.9450, 130.9620, "kyushu", 1.5, "門司港レトロ"),
+        spot("nagasaki", "長崎 グラバー園・稲佐山の夜景", "Glover Garden & Mt. Inasa, Nagasaki", "長崎県 長崎市", "Nagasaki City", 32.7340, 129.8690, "kyushu", 2.5, "グラバー園"),
+        spot("gunkanjima", "軍艦島（端島）", "Gunkanjima (Hashima Island)", "長崎県 長崎市", "Nagasaki City", 32.6280, 129.7380, "kyushu", 3.0, "端島 (長崎県)"),
+        spot("huistenbosch", "ハウステンボス", "Huis Ten Bosch", "長崎県 佐世保市", "Sasebo, Nagasaki", 33.0850, 129.7870, "kyushu", 6.0, "ハウステンボス"),
+        spot("beppu", "別府 地獄めぐり", "Beppu Hells", "大分県 別府市", "Beppu, Oita", 33.3160, 131.4760, "kyushu", 2.0, "別府地獄めぐり"),
+        spot("yufuin", "由布院 金鱗湖", "Lake Kinrin, Yufuin", "大分県 由布市", "Yufuin, Oita", 33.2660, 131.3690, "kyushu", 1.5, "金鱗湖"),
+        spot("takachiho", "高千穂峡", "Takachiho Gorge", "宮崎県 高千穂町", "Takachiho, Miyazaki", 32.7030, 131.3020, "kyushu", 2.0, "高千穂峡"),
+        spot("kumamotojo", "熊本城", "Kumamoto Castle", "熊本県 熊本市", "Kumamoto City", 32.8063, 130.7058, "kyushu", 1.5, "熊本城"),
+        spot("aso", "阿蘇 草千里ヶ浜", "Mt. Aso Kusasenri", "熊本県 阿蘇市", "Aso, Kumamoto", 32.8840, 131.0600, "kyushu", 2.0, "草千里ヶ浜"),
+        spot("sakurajima", "桜島", "Sakurajima volcano", "鹿児島県 鹿児島市", "Kagoshima City", 31.5850, 130.6570, "kyushu", 2.0, "桜島"),
+        spot("yakushima", "屋久島", "Yakushima Island", "鹿児島県 屋久島町", "Yakushima, Kagoshima", 30.3400, 130.5300, "kyushu", 8.0, "屋久島"),
+        spot("churaumi", "沖縄美ら海水族館", "Okinawa Churaumi Aquarium", "沖縄県 本部町", "Motobu, Okinawa", 26.6944, 127.8779, "okinawa", 2.5, "沖縄美ら海水族館"),
+        spot("kouri", "古宇利島", "Kouri Island", "沖縄県 今帰仁村", "Nakijin, Okinawa", 26.7000, 128.0200, "okinawa", 1.5, "古宇利島"),
+        spot("manzamo", "万座毛", "Cape Manzamo", "沖縄県 恩納村", "Onna, Okinawa", 26.5050, 127.8510, "okinawa", 1.0, "万座毛"),
+        spot("kokusai", "那覇 国際通り", "Kokusai Street, Naha", "沖縄県 那覇市", "Naha, Okinawa", 26.2155, 127.6855, "okinawa", 1.5, "国際通り (那覇市)"),
+        spot("shurijo", "首里城公園", "Shurijo Castle Park", "沖縄県 那覇市", "Naha, Okinawa", 26.2170, 127.7190, "okinawa", 1.5, "首里城"),
+        spot("sefautaki", "斎場御嶽", "Sefa-utaki", "沖縄県 南城市", "Nanjo, Okinawa", 26.1730, 127.8270, "okinawa", 1.0, "斎場御嶽"),
+        spot("kabira", "石垣島 川平湾", "Kabira Bay, Ishigaki", "沖縄県 石垣市", "Ishigaki, Okinawa", 24.4560, 124.1450, "okinawa", 1.5, "川平湾"),
+        spot("taketomi", "竹富島", "Taketomi Island", "沖縄県 竹富町", "Taketomi, Okinawa", 24.3280, 124.0860, "okinawa", 3.0, "竹富島"),
+        spot("miyako", "宮古島 与那覇前浜ビーチ", "Yonaha Maehama Beach, Miyakojima", "沖縄県 宮古島市", "Miyakojima, Okinawa", 24.7340, 125.2640, "okinawa", 2.0, "与那覇前浜")
     ]
 
     static func airport(_ id: String) -> TripPlace {
@@ -8637,18 +8719,18 @@ private enum TripCatalog {
         (20.0...46.0).contains(coordinate.latitude) && (122.0...154.0).contains(coordinate.longitude)
     }
 
-    /// Region of a free-text place: the region of the nearest listed destination.
+    /// Region of a searched place: the region of the nearest listed spot.
     static func nearestRegion(lat: Double, lng: Double) -> String {
-        let probe = TripPlace(id: "probe", nameJa: "", nameEn: "", lat: lat, lng: lng, region: "", stay: 0)
-        return destinations.min {
+        let probe = TripPlace(id: "probe", nameJa: "", nameEn: "", areaJa: "", areaEn: "", lat: lat, lng: lng, region: "", hours: 0, wiki: "")
+        return spots.min {
             TripPlanEngine.distanceKm(probe, $0) < TripPlanEngine.distanceKm(probe, $1)
         }?.region ?? "kanto"
     }
 }
 
 private enum TripPlanEngine {
-    // A sightseeing day is treated as about eight usable hours.
-    private static let hoursPerDay = 8.0
+    // A full sightseeing day is treated as about eight usable hours.
+    static let hoursPerDay = 8.0
 
     static func distanceKm(_ a: TripPlace, _ b: TripPlace) -> Double {
         let radius = 6371.0
@@ -8669,35 +8751,36 @@ private enum TripPlanEngine {
     }
 
     // Internal planning weight only. It is never displayed as a travel time.
+    // Continuous at the 80 km boundary so a mode change does not distort the order.
     static func hours(_ a: TripPlace, _ b: TripPlace) -> Double {
         let distance = distanceKm(a, b)
         switch mode(a, b) {
-        case .short: return 0.2
-        // Continuous at the 80 km boundary so mode changes do not distort the order.
+        case .short: return 0.25
         case .local: return 0.3 + distance / 50
         case .rail: return 1.9 + (distance - 80) / 180
         case .flight: return 3.0 + distance / 700
         }
     }
 
+    private static func visitDays(_ place: TripPlace) -> Double {
+        max(0.0625, place.hours / hoursPerDay)
+    }
+
     static func plan(places: [TripPlace], arrival: TripPlace, departure: TripPlace, days: Int) -> TripPlanResult {
         let dayLimit = max(2, days)
         var kept = places
         var skipped: [TripPlace] = []
-        // Start from the shortest sensible visit, then grow towards the recommendation.
-        var stays: [String: Double] = [:]
-        for place in places { stays[place.id] = minimumStay(place) }
         var order = optimizedOrder(kept, start: arrival, end: departure)
 
-        // Not enough days: leave out the place whose absence gives the
-        // shortest remaining route, so far-off places go before nearby ones.
-        while !order.isEmpty && layout(order, stays: stays, arrival: arrival, departure: departure).count > dayLimit {
+        // Not enough days even at a full pace: leave out the place whose
+        // absence gives the shortest remaining route (far-off places first).
+        while !order.isEmpty && layout(order, arrival: arrival, departure: departure, capacity: 1.0).count > dayLimit {
             var bestIndex = 0
             var bestScore = Double.infinity
             var bestOrder: [TripPlace] = []
             for (index, place) in order.enumerated() {
                 let rest = optimizedOrder(kept.filter { $0.id != place.id }, start: arrival, end: departure)
-                let score = routeCost(rest, start: arrival, end: departure) + (stays[place.id] ?? 0) * 0.01
+                let score = routeCost(rest, start: arrival, end: departure) + place.hours * 0.01
                 if score < bestScore {
                     bestScore = score
                     bestIndex = index
@@ -8710,39 +8793,26 @@ private enum TripPlanEngine {
             order = bestOrder
         }
 
-        // Spare time: lengthen visits, the least-covered place first.
-        var exhausted = Set<String>()
-        while true {
-            let candidates = order.filter {
-                !exhausted.contains($0.id) && (stays[$0.id] ?? 0) < $0.stay + 2.0
-            }
-            guard let next = candidates.min(by: {
-                (stays[$0.id] ?? 0) / max($0.stay, 0.5) < (stays[$1.id] ?? 0) / max($1.stay, 0.5)
-            }) else { break }
-            var trial = stays
-            trial[next.id] = (trial[next.id] ?? 0) + 0.5
-            if layout(order, stays: trial, arrival: arrival, departure: departure).count <= dayLimit {
-                stays = trial
-            } else {
-                exhausted.insert(next.id)
+        // Spread the trip evenly: use the most relaxed pace that still fits.
+        var capacity = 1.0
+        for step in 0...10 {
+            let trial = 0.5 + Double(step) * 0.05
+            if layout(order, arrival: arrival, departure: departure, capacity: trial).count <= dayLimit {
+                capacity = trial
+                break
             }
         }
+        var days = layout(order, arrival: arrival, departure: departure, capacity: capacity)
 
-        var days = layout(order, stays: stays, arrival: arrival, departure: departure)
-        // Days still left over become spare days at the last base before departure.
+        // Days still left over become free days at the last overnight area.
         if days.count >= 2 && days.count < dayLimit {
             var base = order.last ?? arrival
             if case let .stay(place)? = days[days.count - 2].last { base = place }
-            let spare = dayLimit - days.count
-            for _ in 0..<spare {
+            for _ in 0..<(dayLimit - days.count) {
                 days.insert([.free(base), .stay(base)], at: days.count - 1)
             }
         }
-        return TripPlanResult(days: days, skipped: skipped, stays: stays, visitedCount: order.count)
-    }
-
-    private static func minimumStay(_ place: TripPlace) -> Double {
-        place.stay >= 1.5 ? 1.0 : 0.5
+        return TripPlanResult(days: days, skipped: skipped, visitedCount: order.count)
     }
 
     private static func routeCost(_ route: [TripPlace], start: TripPlace, end: TripPlace) -> Double {
@@ -8756,7 +8826,7 @@ private enum TripPlanEngine {
     }
 
     /// Visiting order from the arrival airport to the departure airport:
-    /// nearest-neighbour start, then 2-opt improvement with fixed ends.
+    /// nearest-neighbour start, then 2-opt and single-place moves with fixed ends.
     static func optimizedOrder(_ places: [TripPlace], start: TripPlace, end: TripPlace) -> [TripPlace] {
         guard places.count > 1 else { return places }
         var remaining = places
@@ -8789,7 +8859,6 @@ private enum TripPlanEngine {
                     }
                 }
             }
-            // Or-opt: move a single place to a better position.
             if !improved {
                 relocate: for i in route.indices {
                     var rest = route
@@ -8812,8 +8881,9 @@ private enum TripPlanEngine {
     }
 
     /// Splits the ordered trip into days. Day 1 starts after arrival (about
-    /// half a day is left) and the last day ends with the trip to the airport.
-    static func layout(_ order: [TripPlace], stays: [String: Double], arrival: TripPlace, departure: TripPlace) -> [[TripStep]] {
+    /// half a day is left); `capacity` is the share of a full day used for
+    /// sightseeing and travel. A visit is not cut in two when it fits in a day.
+    static func layout(_ order: [TripPlace], arrival: TripPlace, departure: TripPlace, capacity: Double) -> [[TripStep]] {
         var days: [[TripStep]] = [[.arrive(arrival)]]
         var used = 0.5
         var here = arrival
@@ -8826,16 +8896,20 @@ private enum TripPlanEngine {
 
         for place in order {
             let travel = hours(here, place) / hoursPerDay
-            if used > 0 && used + travel > 1.1 { startNewDay() }
+            if used > 0 && used + travel > capacity + 0.1 { startNewDay() }
             days[days.count - 1].append(.move(here, place, mode(here, place)))
             used += travel
             here = place
 
-            var remaining = stays[place.id] ?? place.stay
+            var remaining = visitDays(place)
             var continued = false
             while remaining > 0.01 {
-                if 1.0 - used < 0.2 { startNewDay() }
-                let take = min(remaining, 1.0 - used)
+                let room = capacity - used
+                if used > 0 && (room < 0.06 || (remaining <= 1.0 && remaining > room + 0.05)) {
+                    startNewDay()
+                    continue
+                }
+                let take = used == 0 ? min(remaining, 1.0) : min(remaining, room)
                 days[days.count - 1].append(.visit(place, continued: continued))
                 continued = true
                 used += take
@@ -8843,7 +8917,7 @@ private enum TripPlanEngine {
             }
         }
 
-        // Allow time to reach the airport and check in.
+        // Allow time to reach the airport and check in on the last day.
         let finalTravel = hours(here, departure) / hoursPerDay + 0.25
         if used > 0 && used + finalTravel > 1.1 { startNewDay() }
         days[days.count - 1].append(.move(here, departure, mode(here, departure)))
@@ -8852,56 +8926,203 @@ private enum TripPlanEngine {
     }
 }
 
+// MARK: Photos and descriptions (Wikipedia)
+
+private struct TripWikiInfo: Sendable {
+    let imageURL: URL?
+    let extract: String
+    let pageURL: URL?
+}
+
+private actor TripWikiCache {
+    static let shared = TripWikiCache()
+    private var values: [String: TripWikiInfo] = [:]
+    func get(_ key: String) -> TripWikiInfo? { values[key] }
+    func set(_ key: String, _ value: TripWikiInfo) { values[key] = value }
+}
+
+private enum TripWiki {
+    private struct Response: Decodable {
+        struct Query: Decodable { let pages: [Page]? }
+        let query: Query?
+    }
+    private struct Page: Decodable {
+        let title: String?
+        let fullurl: String?
+        let extract: String?
+        let thumbnail: Thumbnail?
+        let langlinks: [LangLink]?
+    }
+    private struct Thumbnail: Decodable { let source: String }
+    private struct LangLink: Decodable { let lang: String; let title: String }
+
+    private static func wikiCode(_ language: GuideLanguage) -> String {
+        switch language {
+        case .zht: return "zh"
+        case .fil: return "tl"
+        default: return language.rawValue
+        }
+    }
+
+    private static func fetchPage(_ url: URL?) async -> Page? {
+        guard let url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 12
+        request.setValue("JapanDayPlanner/1.1 (iOS travel planner)", forHTTPHeaderField: "User-Agent")
+        guard let result = try? await URLSession.shared.data(for: request),
+              let http = result.1 as? HTTPURLResponse, http.statusCode == 200,
+              let decoded = try? JSONDecoder().decode(Response.self, from: result.0) else { return nil }
+        return decoded.query?.pages?.first
+    }
+
+    private static func apiURL(_ host: String, _ items: [(String, String)]) -> URL? {
+        var parts = URLComponents(string: "https://\(host).wikipedia.org/w/api.php")
+        parts?.queryItems = items.map { URLQueryItem(name: $0.0, value: $0.1) }
+        return parts?.url
+    }
+
+    /// Photo, short description and article link for a place, in the app
+    /// language when a translated article exists (otherwise English, then Japanese).
+    static func info(keyword: String, language: GuideLanguage) async -> TripWikiInfo? {
+        let cacheKey = keyword + "|" + language.rawValue
+        if let cached = await TripWikiCache.shared.get(cacheKey) { return cached }
+
+        let search = apiURL("ja", [
+            ("action", "query"), ("format", "json"), ("formatversion", "2"),
+            ("generator", "search"), ("gsrsearch", keyword), ("gsrlimit", "1"),
+            ("prop", "pageimages|extracts|langlinks|info"), ("inprop", "url"),
+            ("piprop", "thumbnail"), ("pithumbsize", "900"),
+            ("exintro", "1"), ("explaintext", "1"), ("exsentences", "3"),
+            ("lllimit", "max")
+        ])
+        guard let page = await fetchPage(search) else { return nil }
+
+        var extract = page.extract ?? ""
+        var pageURL = page.fullurl.flatMap { URL(string: $0) }
+        let code = wikiCode(language)
+        if code != "ja" {
+            let links = page.langlinks ?? []
+            let link = links.first { $0.lang == code } ?? links.first { $0.lang == "en" }
+            if let link {
+                let translated = await fetchPage(apiURL(link.lang, [
+                    ("action", "query"), ("format", "json"), ("formatversion", "2"),
+                    ("titles", link.title), ("redirects", "1"),
+                    ("prop", "extracts|info"), ("inprop", "url"),
+                    ("exintro", "1"), ("explaintext", "1"), ("exsentences", "3")
+                ]))
+                if let text = translated?.extract, !text.isEmpty {
+                    extract = text
+                    pageURL = translated?.fullurl.flatMap { URL(string: $0) } ?? pageURL
+                }
+            }
+        }
+        let info = TripWikiInfo(
+            imageURL: page.thumbnail.flatMap { URL(string: $0.source) },
+            extract: extract,
+            pageURL: pageURL
+        )
+        await TripWikiCache.shared.set(cacheKey, info)
+        return info
+    }
+}
+
+private struct TripSpotPhoto: View {
+    let place: TripPlace
+    let language: GuideLanguage
+    var height: CGFloat = 120
+    @State private var info: TripWikiInfo?
+    @State private var loaded = false
+
+    var body: some View {
+        ZStack {
+            LinearGradient(colors: [PlannerTheme.raised, PlannerTheme.surface], startPoint: .top, endPoint: .bottom)
+            if let url = info?.imageURL {
+                AsyncImage(url: url) { phase in
+                    if let image = phase.image {
+                        image.resizable().scaledToFill()
+                    } else if phase.error != nil {
+                        placeholder
+                    } else {
+                        ProgressView().tint(.white)
+                    }
+                }
+            } else if loaded {
+                placeholder
+            } else {
+                ProgressView().tint(.white)
+            }
+        }
+        .frame(maxWidth: .infinity)
+        .frame(height: height)
+        .clipped()
+        .task(id: place.wiki) {
+            info = await TripWiki.info(keyword: place.wiki, language: language)
+            loaded = true
+        }
+    }
+
+    private var placeholder: some View {
+        Image(systemName: "photo")
+            .font(.system(size: 30, weight: .semibold))
+            .foregroundStyle(.white.opacity(0.45))
+    }
+}
+
 // Order of each array: [ja, ko, zh, en, th] (GuideLanguage.index).
 private enum TripPlanText {
     private static let strings: [String: [String]] = [
         "open": ["日本旅行プランを自動作成", "일본 여행 일정 자동 만들기", "自动生成日本旅行计划", "Auto-plan my Japan trip", "วางแผนเที่ยวญี่ปุ่นอัตโนมัติ"],
-        "tagline": ["何泊何日でも", "며칠이든 OK", "任意天数", "Any trip length", "กี่วันก็ได้"],
-        "entryNote": ["到着空港・日数・行きたい場所を入れるだけで、回る順番と毎日の予定を作ります。", "도착 공항·일수·가고 싶은 곳만 입력하면 방문 순서와 날짜별 일정을 만듭니다.", "只需输入到达机场、天数和想去的地方，即可生成游览顺序和每日行程。", "Enter your airport, trip length and places to visit, and we'll plan the order and each day.", "ใส่สนามบิน จำนวนวัน และสถานที่ที่อยากไป แล้วเราจะจัดลำดับและแผนแต่ละวันให้"],
-        "intro": ["① 空港 ② 日数 ③ 行きたい場所 の順に入力して「日程を作る」を押してください。", "① 공항 ② 일수 ③ 가고 싶은 곳을 입력하고 '일정 만들기'를 누르세요.", "请依次输入①机场 ②天数 ③想去的地方，然后点“生成行程”。", "Fill in ① airports ② trip length ③ places, then tap “Create itinerary”.", "กรอก ① สนามบิน ② จำนวนวัน ③ สถานที่ แล้วแตะ “สร้างแผนการเดินทาง”"],
+        "tagline": ["行きたい観光地から", "가고 싶은 관광지로", "从想去的景点出发", "From the sights you want", "จากที่เที่ยวที่อยากไป"],
+        "entryNote": ["行きたい観光地を入れるだけで、場所を調べて回る順番と毎日の予定を作ります。写真で全国約100か所から選ぶこともできます。", "가고 싶은 관광지만 넣으면 위치를 찾아 방문 순서와 날짜별 일정을 만듭니다. 사진으로 전국 약 100곳에서 고를 수도 있습니다.", "只需输入想去的景点，就会查找位置并生成游览顺序和每日行程。也可从全国约100处景点照片中选择。", "Name the sights you want to see and we'll find them, then plan the order and each day. Or browse about 100 popular spots with photos.", "ใส่ที่เที่ยวที่อยากไป แล้วเราจะหาตำแหน่งและจัดลำดับกับแผนแต่ละวันให้ หรือเลือกจากภาพสถานที่ยอดนิยมราว 100 แห่ง"],
+        "intro": ["① 空港 ② 日数 ③ 行きたい観光地 を入れて「日程を作る」を押してください。", "① 공항 ② 일수 ③ 가고 싶은 관광지를 넣고 '일정 만들기'를 누르세요.", "请输入①机场 ②天数 ③想去的景点，然后点“生成行程”。", "Fill in ① airports ② trip length ③ sights, then tap “Create itinerary”.", "กรอก ① สนามบิน ② จำนวนวัน ③ ที่เที่ยว แล้วแตะ “สร้างแผนการเดินทาง”"],
         "arrival": ["① 到着する空港", "① 도착 공항", "① 到达机场", "① Arrival airport", "① สนามบินที่มาถึง"],
         "sameReturn": ["帰りも同じ空港から", "같은 공항에서 출국", "从同一机场离境", "Fly home from the same airport", "บินกลับจากสนามบินเดิม"],
         "departure": ["帰りの空港", "출국 공항", "离境机场", "Departure airport", "สนามบินขากลับ"],
         "days": ["② 旅行日数", "② 여행 일수", "② 旅行天数", "② Trip length", "② จำนวนวันเดินทาง"],
         "nightsDays": ["%d泊%d日", "%d박 %d일", "%d晚%d天", "%d-night, %d-day trip", "%d คืน %d วัน"],
-        "places": ["③ 行きたい場所（いくつでも選べます）", "③ 가고 싶은 곳 (여러 개 선택 가능)", "③ 想去的地方（可多选）", "③ Places to visit (choose as many as you like)", "③ สถานที่ที่อยากไป (เลือกได้หลายแห่ง)"],
-        "addPlace": ["一覧にない場所を追加", "목록에 없는 장소 추가", "添加列表外的地点", "Add a place not on the list", "เพิ่มสถานที่ที่ไม่อยู่ในรายการ"],
-        "addPlaceHint": ["地名や観光地名を入力", "지명이나 관광지 이름 입력", "输入地名或景点名称", "Type a town or attraction", "พิมพ์ชื่อเมืองหรือสถานที่"],
-        "search": ["追加", "추가", "添加", "Add", "เพิ่ม"],
-        "notFound": ["日本国内で場所が見つかりませんでした。別の名前で試してください。", "일본에서 장소를 찾지 못했습니다. 다른 이름으로 시도하세요.", "未在日本找到该地点，请换个名称再试。", "No place found in Japan. Try another name.", "ไม่พบสถานที่ในญี่ปุ่น ลองใช้ชื่ออื่น"],
-        "selected": ["選んだ場所", "선택한 장소", "已选地点", "Selected places", "สถานที่ที่เลือก"],
+        "places": ["③ 行きたい観光地（いくつでも）", "③ 가고 싶은 관광지 (여러 곳 가능)", "③ 想去的景点（可多个）", "③ Sights you want to see (any number)", "③ ที่เที่ยวที่อยากไป (กี่แห่งก็ได้)"],
+        "searchHint": ["観光地名を入力（例：伏見稲荷大社）", "관광지 이름 입력 (예: 후시미이나리 신사)", "输入景点名称（例：伏见稻荷大社）", "Type a sight (e.g. Fushimi Inari)", "พิมพ์ชื่อสถานที่ (เช่น Fushimi Inari)"],
+        "search": ["検索", "검색", "搜索", "Search", "ค้นหา"],
+        "results": ["見つかった場所（タップで追加）", "검색 결과 (탭하여 추가)", "搜索结果（点按添加）", "Results (tap to add)", "ผลการค้นหา (แตะเพื่อเพิ่ม)"],
+        "notFound": ["日本国内で見つかりませんでした。別の名前で試してください。", "일본에서 찾지 못했습니다. 다른 이름으로 시도하세요.", "未在日本找到，请换个名称再试。", "Nothing found in Japan. Try another name.", "ไม่พบในญี่ปุ่น ลองใช้ชื่ออื่น"],
+        "browse": ["写真で観光地を探す（全国約100か所）", "사진으로 관광지 찾기 (전국 약 100곳)", "通过照片寻找景点（全国约100处）", "Browse sights with photos (about 100)", "ดูที่เที่ยวพร้อมภาพ (ราว 100 แห่ง)"],
+        "browseNote": ["人気・SNSでよく紹介される観光地です。地域を選ぶと写真付きで見られます。", "인기 있고 SNS에서 자주 소개되는 관광지입니다. 지역을 고르면 사진과 함께 볼 수 있습니다.", "热门及社交媒体常见景点。选择地区即可查看照片。", "Popular spots often shared on social media. Pick a region to see photos.", "สถานที่ยอดนิยมที่มักแชร์บนโซเชียล เลือกภูมิภาคเพื่อดูภาพ"],
+        "regions": ["地域を選ぶ", "지역 선택", "选择地区", "Choose a region", "เลือกภูมิภาค"],
+        "spotsCount": ["%d か所", "%d곳", "%d处", "%d spots", "%d แห่ง"],
+        "add": ["旅程に追加", "일정에 추가", "加入行程", "Add to trip", "เพิ่มในทริป"],
+        "added": ["追加済み（外す）", "추가됨 (빼기)", "已加入（移除）", "Added (remove)", "เพิ่มแล้ว (นำออก)"],
+        "typical": ["見学の目安：約%@時間", "관람 기준: 약 %@시간", "游览参考：约%@小时", "Typical visit: about %@ hr", "เวลาเที่ยวโดยประมาณ %@ ชม."],
+        "wiki": ["写真・解説：Wikipedia（出典を見る）", "사진·설명: Wikipedia (출처 보기)", "图片·介绍：Wikipedia（查看出处）", "Photo & text: Wikipedia (view source)", "ภาพและข้อมูล: Wikipedia (ดูแหล่งที่มา)"],
+        "mapPlace": ["地図で場所を見る", "지도에서 위치 보기", "在地图查看位置", "See on the map", "ดูบนแผนที่"],
+        "selected": ["行きたい観光地", "가고 싶은 관광지", "想去的景点", "Your sights", "ที่เที่ยวของคุณ"],
         "make": ["日程を作る", "일정 만들기", "生成行程", "Create itinerary", "สร้างแผนการเดินทาง"],
-        "needPlace": ["行きたい場所を1つ以上選んでください。", "가고 싶은 곳을 하나 이상 선택하세요.", "请至少选择一个地点。", "Choose at least one place.", "โปรดเลือกอย่างน้อยหนึ่งแห่ง"],
+        "needPlace": ["行きたい観光地を1つ以上追加してください。", "가고 싶은 관광지를 하나 이상 추가하세요.", "请至少添加一个景点。", "Add at least one sight.", "โปรดเพิ่มอย่างน้อยหนึ่งแห่ง"],
         "resultTitle": ["おすすめの旅程", "추천 여행 일정", "推荐行程", "Suggested itinerary", "แผนเที่ยวที่แนะนำ"],
         "day": ["%d日目", "%d일차", "第%d天", "Day %d", "วันที่ %d"],
         "arrive": ["到着", "도착", "到达", "Arrive", "ถึง"],
         "depart": ["帰国の飛行機", "귀국 항공편", "回国航班", "Fly home", "บินกลับ"],
-        "visit": ["観光", "관광", "观光", "Explore", "เที่ยวชม"],
-        "continued": ["観光（続き）", "관광 (계속)", "观光（续）", "Explore (continued)", "เที่ยวชม (ต่อ)"],
+        "continued": ["（続き）", " (계속)", "（续）", " (continued)", " (ต่อ)"],
         "stay": ["宿泊エリア", "숙박 지역", "住宿区域", "Stay near", "พักใกล้"],
         "free": ["予備日・自由行動", "예비일·자유 일정", "备用日·自由活动", "Spare day / free time", "วันว่าง·เที่ยวอิสระ"],
-        "freeHint": ["近くへの日帰りや買い物、天気が悪い日の予備に。", "근교 당일치기나 쇼핑, 날씨가 나쁜 날의 예비일로.", "可用于周边一日游、购物或雨天备用。", "Use it for a nearby day trip, shopping or bad weather.", "ใช้เที่ยวใกล้ๆ ช้อปปิ้ง หรือสำรองวันฝนตก"],
+        "freeHint": ["近くへの寄り道や買い物、天気が悪い日の予備に。", "근처 둘러보기나 쇼핑, 날씨가 나쁜 날의 예비일로.", "可用于周边游、购物或雨天备用。", "Use it for nearby places, shopping or bad weather.", "ใช้เที่ยวใกล้ๆ ช้อปปิ้ง หรือสำรองวันฝนตก"],
         "modeFlight": ["国内線で移動", "국내선으로 이동", "乘国内航班", "Domestic flight", "บินภายในประเทศ"],
         "modeRail": ["新幹線・特急で移動", "신칸센·특급으로 이동", "乘新干线或特快", "Shinkansen or limited express", "ชินคันเซ็นหรือรถไฟด่วน"],
         "modeLocal": ["電車・バスで移動", "전철·버스로 이동", "乘电车或巴士", "Local train or bus", "รถไฟท้องถิ่นหรือรถบัส"],
         "modeShort": ["徒歩・タクシーで移動", "도보·택시로 이동", "步行或打车", "Walk or taxi", "เดินหรือแท็กซี่"],
         "route": ["経路と所要時間を地図で見る", "지도에서 경로·소요 시간 보기", "在地图查看路线和时间", "See route and time on the map", "ดูเส้นทางและเวลาบนแผนที่"],
         "map": ["地図", "지도", "地图", "Map", "แผนที่"],
-        "about": ["約%@日", "약 %@일", "约%@天", "About %@ day(s)", "ประมาณ %@ วัน"],
-        "halfDay": ["半日", "반나절", "半天", "Half a day", "ครึ่งวัน"],
-        "skipped": ["日数が足りないため今回は外した場所", "일수가 부족해 이번에는 뺀 장소", "因天数不足暂未安排的地点", "Left out: not enough days", "ไม่ได้รวม: จำนวนวันไม่พอ"],
-        "skippedHint": ["日数を増やすか、ほかの場所を外すと入ります。", "일수를 늘리거나 다른 장소를 빼면 들어갑니다.", "增加天数或移除其他地点即可加入。", "Add days or remove another place to fit these in.", "เพิ่มวันหรือนำที่อื่นออกเพื่อใส่สถานที่เหล่านี้"],
+        "skipped": ["日数が足りないため今回は外した観光地", "일수가 부족해 이번에는 뺀 관광지", "因天数不足暂未安排的景点", "Left out: not enough days", "ไม่ได้รวม: จำนวนวันไม่พอ"],
+        "skippedHint": ["日数を増やすか、ほかの観光地を外すと入ります。", "일수를 늘리거나 다른 관광지를 빼면 들어갑니다.", "增加天数或移除其他景点即可加入。", "Add days or remove another sight to fit these in.", "เพิ่มวันหรือนำที่อื่นออกเพื่อใส่สถานที่เหล่านี้"],
         "tooShort": ["この日数では観光の時間が取れません。日数を増やしてください。", "이 일수로는 관광 시간이 부족합니다. 일수를 늘려 주세요.", "此天数无法安排观光，请增加天数。", "There is no time for sightseeing in this many days. Please add days.", "จำนวนวันนี้ไม่พอสำหรับเที่ยว โปรดเพิ่มวัน"],
-        "note": ["順番と日数は計画用の目安です。移動時間や運行状況は「地図で見る」や各交通機関でご確認ください。", "순서와 일수는 계획용 참고입니다. 이동 시간과 운행 상황은 '지도에서 보기'나 각 교통기관에서 확인하세요.", "顺序和天数仅供规划参考，请通过“地图”或各交通机构确认时间与运行情况。", "The order and days are a planning guide. Check travel times and services on the map or with each operator.", "ลำดับและจำนวนวันเป็นแนวทางในการวางแผน โปรดตรวจเวลาเดินทางบนแผนที่หรือกับผู้ให้บริการ"],
-        "summary": ["%d か所を回るルート", "%d곳을 도는 루트", "游览%d个地点的路线", "Route through %d places", "เส้นทางผ่าน %d แห่ง"],
+        "note": ["順番と日数は計画用の目安です。移動時間や運行状況は「地図で見る」や各交通機関でご確認ください。", "순서와 일수는 계획용 참고입니다. 이동 시간과 운행 상황은 지도와 각 교통기관에서 확인하세요.", "顺序和天数仅供规划参考，请通过地图或各交通机构确认时间与运行情况。", "The order and days are a planning guide. Check travel times and services on the map or with each operator.", "ลำดับและจำนวนวันเป็นแนวทาง โปรดตรวจเวลาเดินทางบนแผนที่หรือกับผู้ให้บริการ"],
+        "summary": ["%d か所の観光地を回るルート", "관광지 %d곳을 도는 루트", "游览%d处景点的路线", "Route through %d sights", "เส้นทางผ่าน %d แห่ง"],
         "remove": ["外す", "삭제", "移除", "Remove", "ลบ"],
         "hokkaido": ["北海道", "홋카이도", "北海道", "Hokkaido", "ฮอกไกโด"],
         "tohoku": ["東北", "도호쿠", "东北", "Tohoku", "โทโฮกุ"],
-        "kanto": ["関東", "간토", "关东", "Kanto", "คันโต"],
-        "chubu": ["中部", "주부", "中部", "Chubu", "ชูบุ"],
-        "kansai": ["関西", "간사이", "关西", "Kansai", "คันไซ"],
-        "chugoku": ["中国地方", "주고쿠", "中国地区", "Chugoku", "ชูโงกุ"],
-        "shikoku": ["四国", "시코쿠", "四国", "Shikoku", "ชิโกกุ"],
+        "kanto": ["関東", "간토", "关东", "Kanto (Tokyo area)", "คันโต (โตเกียว)"],
+        "chubu": ["中部（富士山・北陸・長野）", "주부 (후지산·호쿠리쿠·나가노)", "中部（富士山·北陆·长野）", "Chubu (Mt. Fuji, Hokuriku, Nagano)", "ชูบุ (ภูเขาไฟฟูจิ ฯลฯ)"],
+        "kansai": ["関西（京都・大阪・奈良）", "간사이 (교토·오사카·나라)", "关西（京都·大阪·奈良）", "Kansai (Kyoto, Osaka, Nara)", "คันไซ (เกียวโต โอซาก้า นารา)"],
+        "chugoku": ["中国・四国", "주고쿠·시코쿠", "中国·四国", "Chugoku & Shikoku", "ชูโงกุและชิโกกุ"],
         "kyushu": ["九州", "규슈", "九州", "Kyushu", "คิวชู"],
         "okinawa": ["沖縄", "오키나와", "冲绳", "Okinawa", "โอกินาว่า"]
     ]
@@ -8910,6 +9131,234 @@ private enum TripPlanText {
         guard let values = strings[key], values.indices.contains(language.index) else { return key }
         return VisitorCopy.show(values[language.index], language: language)
     }
+
+    static func hours(_ value: Double, _ language: GuideLanguage) -> String {
+        let number = value.rounded() == value ? String(Int(value)) : String(format: "%.1f", value)
+        return String(format: get("typical", language), number)
+    }
+}
+
+// Selection shared by the planner, the region pages and the spot pages.
+private enum TripSelectionKeys {
+    static let spots = "japanDay.trip.spots.v2"
+    static let custom = "japanDay.trip.customSpots.v2"
+}
+
+private struct TripRegionListView: View {
+    let language: GuideLanguage
+    @AppStorage(TripSelectionKeys.spots) private var selectedCSV = ""
+
+    private func t(_ key: String) -> String { TripPlanText.get(key, language) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                Text(t("browseNote")).font(.subheadline).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ForEach(TripCatalog.regionOrder, id: \.self) { region in
+                    let spots = TripCatalog.spots(in: region)
+                    let chosen = spots.filter { selectedCSV.split(separator: ",").map(String.init).contains($0.id) }.count
+                    NavigationLink {
+                        TripRegionView(region: region, language: language)
+                    } label: {
+                        ZStack(alignment: .bottomLeading) {
+                            if let cover = spots.first {
+                                TripSpotPhoto(place: cover, language: language, height: 150)
+                            }
+                            LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
+                            HStack(alignment: .bottom) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(t(region)).font(.title3.bold()).foregroundStyle(.white)
+                                    Text(String(format: t("spotsCount"), spots.count))
+                                        .font(.caption.bold()).foregroundStyle(.white.opacity(0.85))
+                                }
+                                Spacer()
+                                if chosen > 0 {
+                                    Label("\(chosen)", systemImage: "checkmark.circle.fill")
+                                        .font(.subheadline.bold())
+                                        .padding(.horizontal, 10).padding(.vertical, 5)
+                                        .foregroundStyle(.black)
+                                        .background(PlannerTheme.cyan, in: Capsule())
+                                }
+                                Image(systemName: "chevron.right").font(.headline.bold()).foregroundStyle(.white)
+                            }
+                            .padding(14)
+                        }
+                        .frame(height: 150)
+                        .clipShape(RoundedRectangle(cornerRadius: 18))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            .padding()
+        }
+        .background(PlannerTheme.background.ignoresSafeArea())
+        .navigationTitle(t("regions"))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct TripRegionView: View {
+    let region: String
+    let language: GuideLanguage
+    @AppStorage(TripSelectionKeys.spots) private var selectedCSV = ""
+
+    private func t(_ key: String) -> String { TripPlanText.get(key, language) }
+    private var selectedIDs: [String] { selectedCSV.split(separator: ",").map(String.init) }
+
+    var body: some View {
+        ScrollView {
+            LazyVGrid(columns: [GridItem(.flexible(), spacing: 12), GridItem(.flexible(), spacing: 12)], spacing: 12) {
+                ForEach(TripCatalog.spots(in: region)) { spot in
+                    let isOn = selectedIDs.contains(spot.id)
+                    VStack(alignment: .leading, spacing: 0) {
+                        NavigationLink {
+                            TripSpotDetailView(spot: spot, language: language)
+                        } label: {
+                            VStack(alignment: .leading, spacing: 6) {
+                                ZStack(alignment: .topTrailing) {
+                                    TripSpotPhoto(place: spot, language: language, height: 112)
+                                    if isOn {
+                                        Image(systemName: "checkmark.circle.fill")
+                                            .font(.title2)
+                                            .foregroundStyle(PlannerTheme.cyan, .black)
+                                            .padding(6)
+                                    }
+                                }
+                                Text(spot.name(language))
+                                    .font(.subheadline.bold()).foregroundStyle(.white)
+                                    .lineLimit(2).multilineTextAlignment(.leading)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.horizontal, 9)
+                                Text(spot.area(language))
+                                    .font(.caption2).foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                                    .padding(.horizontal, 9)
+                            }
+                        }
+                        .buttonStyle(.plain)
+                        Button {
+                            TripSelection.toggle(spot.id, in: &selectedCSV)
+                        } label: {
+                            Label(isOn ? t("added") : t("add"), systemImage: isOn ? "checkmark" : "plus")
+                                .font(.caption.bold())
+                                .lineLimit(1).minimumScaleFactor(0.7)
+                                .frame(maxWidth: .infinity, minHeight: 34)
+                                .foregroundStyle(isOn ? Color.white : Color.black)
+                                .background(isOn ? PlannerTheme.raised : PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 9))
+                        }
+                        .buttonStyle(.plain)
+                        .padding(9)
+                    }
+                    .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+                    .clipShape(RoundedRectangle(cornerRadius: 16))
+                }
+            }
+            .padding()
+        }
+        .background(PlannerTheme.background.ignoresSafeArea())
+        .navigationTitle(t(region))
+        .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+private struct TripSpotDetailView: View {
+    let spot: TripPlace
+    let language: GuideLanguage
+    @AppStorage(TripSelectionKeys.spots) private var selectedCSV = ""
+    @State private var info: TripWikiInfo?
+
+    private func t(_ key: String) -> String { TripPlanText.get(key, language) }
+    private var isOn: Bool { selectedCSV.split(separator: ",").map(String.init).contains(spot.id) }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                TripSpotPhoto(place: spot, language: language, height: 260)
+                    .clipShape(RoundedRectangle(cornerRadius: 18))
+                Text(spot.name(language)).font(.title2.bold()).foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Label(spot.area(language), systemImage: "mappin.and.ellipse")
+                    .font(.subheadline.bold()).foregroundStyle(PlannerTheme.cyan)
+                Label(TripPlanText.hours(spot.hours, language), systemImage: "clock")
+                    .font(.subheadline).foregroundStyle(.secondary)
+                if let text = info?.extract, !text.isEmpty {
+                    Text(text).font(.body).foregroundStyle(.white)
+                        .lineSpacing(4)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button {
+                    TripSelection.toggle(spot.id, in: &selectedCSV)
+                } label: {
+                    Label(isOn ? t("added") : t("add"), systemImage: isOn ? "checkmark.circle.fill" : "plus.circle.fill")
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 54)
+                        .foregroundStyle(isOn ? Color.white : Color.black)
+                        .background(isOn ? PlannerTheme.raised : PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 16))
+                }
+                .buttonStyle(.plain)
+                if let url = TripLinks.map(spot) {
+                    Link(destination: url) {
+                        Label(t("mapPlace"), systemImage: "map")
+                            .font(.subheadline.bold()).foregroundStyle(PlannerTheme.cyan)
+                    }
+                }
+                if let url = info?.pageURL {
+                    Link(destination: url) {
+                        Text(t("wiki")).font(.footnote).foregroundStyle(.secondary).underline()
+                    }
+                }
+            }
+            .padding()
+        }
+        .background(PlannerTheme.background.ignoresSafeArea())
+        .navigationTitle(spot.name(language))
+        .navigationBarTitleDisplayMode(.inline)
+        .task(id: spot.wiki) {
+            info = await TripWiki.info(keyword: spot.wiki, language: language)
+        }
+    }
+}
+
+private enum TripSelection {
+    static func toggle(_ id: String, in csv: inout String) {
+        var ids = csv.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+        if let index = ids.firstIndex(of: id) {
+            ids.remove(at: index)
+        } else {
+            ids.append(id)
+        }
+        csv = ids.joined(separator: ",")
+    }
+}
+
+private enum TripLinks {
+    static func map(_ place: TripPlace) -> URL? {
+        var parts = URLComponents(string: "https://www.google.com/maps/search/")
+        parts?.queryItems = [
+            URLQueryItem(name: "api", value: "1"),
+            URLQueryItem(name: "query", value: "\(place.lat),\(place.lng)")
+        ]
+        return parts?.url
+    }
+
+    static func route(_ from: TripPlace, _ to: TripPlace, _ mode: TripMoveMode) -> URL? {
+        var parts = URLComponents(string: "https://www.google.com/maps/dir/")
+        parts?.queryItems = [
+            URLQueryItem(name: "api", value: "1"),
+            URLQueryItem(name: "origin", value: "\(from.lat),\(from.lng)"),
+            URLQueryItem(name: "destination", value: "\(to.lat),\(to.lng)"),
+            URLQueryItem(name: "travelmode", value: mode == .short ? "walking" : "transit")
+        ]
+        return parts?.url
+    }
+}
+
+private struct TripSearchResult: Identifiable {
+    let id = UUID()
+    let name: String
+    let area: String
+    let coordinate: CLLocationCoordinate2D
 }
 
 private struct MultiDayTripPlannerView: View {
@@ -8919,11 +9368,12 @@ private struct MultiDayTripPlannerView: View {
     @AppStorage("japanDay.trip.departure") private var departureID = "nrt"
     @AppStorage("japanDay.trip.sameAirport") private var sameAirport = true
     @AppStorage("japanDay.trip.days") private var tripDays = 7
-    @AppStorage("japanDay.trip.selected") private var selectedCSV = ""
-    @AppStorage("japanDay.trip.custom") private var customJSON = "[]"
-    @State private var customQuery = ""
+    @AppStorage(TripSelectionKeys.spots) private var selectedCSV = ""
+    @AppStorage(TripSelectionKeys.custom) private var customJSON = "[]"
+    @State private var query = ""
     @State private var searching = false
     @State private var searchFailed = false
+    @State private var searchResults: [TripSearchResult] = []
     @State private var needPlace = false
     @State private var result: TripPlanResult?
 
@@ -8943,9 +9393,9 @@ private struct MultiDayTripPlannerView: View {
         }
     }
 
+    // In the order the traveller added them.
     private var chosenPlaces: [TripPlace] {
-        let ids = Set(selectedIDs)
-        return TripCatalog.destinations.filter { ids.contains($0.id) } + customPlaces
+        selectedIDs.compactMap { id in TripCatalog.spots.first { $0.id == id } } + customPlaces
     }
 
     private var arrival: TripPlace { TripCatalog.airport(arrivalID) }
@@ -8962,7 +9412,6 @@ private struct MultiDayTripPlannerView: View {
                     airportSection
                     daysSection
                     placesSection
-                    customSection
                     selectedSection
                     makeButton
                     if let result {
@@ -8985,8 +9434,8 @@ private struct MultiDayTripPlannerView: View {
         .onChange(of: departureID) { _ in result = nil }
         .onChange(of: sameAirport) { _ in result = nil }
         .onChange(of: tripDays) { _ in result = nil }
-        .onChange(of: selectedCSV) { _ in result = nil }
-        .onChange(of: customJSON) { _ in result = nil }
+        .onChange(of: selectedCSV) { _ in result = nil; needPlace = false }
+        .onChange(of: customJSON) { _ in result = nil; needPlace = false }
     }
 
     private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
@@ -9035,71 +9484,24 @@ private struct MultiDayTripPlannerView: View {
         card {
             Text(t("places")).font(.headline).foregroundStyle(PlannerTheme.amber)
                 .fixedSize(horizontal: false, vertical: true)
-            ForEach(TripCatalog.regionOrder, id: \.self) { region in
-                Text(t(region)).font(.subheadline.bold()).foregroundStyle(.secondary)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], alignment: .leading, spacing: 8) {
-                    ForEach(TripCatalog.destinations.filter { $0.region == region }) { place in
-                        placeButton(place)
-                    }
-                }
-            }
-        }
-    }
-
-    private func placeButton(_ place: TripPlace) -> some View {
-        let isOn = selectedIDs.contains(place.id)
-        return Button {
-            toggle(place.id)
-        } label: {
-            HStack(spacing: 6) {
-                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
-                Text(place.name(language))
-                    .font(.subheadline.bold())
-                    .lineLimit(2)
-                    .minimumScaleFactor(0.75)
-                    .multilineTextAlignment(.leading)
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
-            .foregroundStyle(isOn ? Color.black : Color.white)
-            .background(isOn ? PlannerTheme.cyan : PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 12))
-        }
-        .buttonStyle(.plain)
-        .accessibilityAddTraits(isOn ? [.isSelected] : [])
-    }
-
-    private func toggle(_ id: String) {
-        var ids = selectedIDs
-        if let index = ids.firstIndex(of: id) {
-            ids.remove(at: index)
-        } else {
-            ids.append(id)
-        }
-        selectedCSV = ids.joined(separator: ",")
-        needPlace = false
-    }
-
-    private var customSection: some View {
-        card {
-            Text(t("addPlace")).font(.headline).foregroundStyle(PlannerTheme.amber)
             HStack(spacing: 8) {
-                TextField(t("addPlaceHint"), text: $customQuery)
+                TextField(t("searchHint"), text: $query)
                     .textInputAutocapitalization(.never)
                     .submitLabel(.search)
-                    .onSubmit { addCustomPlace() }
+                    .onSubmit { runSearch() }
                     .padding(11)
                     .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 10))
                 Button {
-                    addCustomPlace()
+                    runSearch()
                 } label: {
-                    if searching {
-                        ProgressView().tint(.black).frame(width: 56, height: 44)
-                    } else {
-                        Text(t("search")).font(.subheadline.bold())
-                            .frame(width: 56, height: 44)
+                    Group {
+                        if searching {
+                            ProgressView().tint(.black)
+                        } else {
+                            Text(t("search")).font(.subheadline.bold())
+                        }
                     }
+                    .frame(width: 60, height: 44)
                 }
                 .foregroundStyle(.black)
                 .background(PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 10))
@@ -9109,42 +9511,97 @@ private struct MultiDayTripPlannerView: View {
             if searchFailed {
                 Text(t("notFound")).font(.footnote).foregroundStyle(PlannerTheme.coral)
             }
+            if !searchResults.isEmpty {
+                Text(t("results")).font(.footnote.bold()).foregroundStyle(.secondary)
+                ForEach(searchResults) { item in
+                    Button {
+                        addSearchResult(item)
+                    } label: {
+                        HStack(spacing: 10) {
+                            Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(PlannerTheme.amber)
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.name).font(.subheadline.bold()).foregroundStyle(.white)
+                                if !item.area.isEmpty {
+                                    Text(item.area).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                            Spacer(minLength: 0)
+                        }
+                        .padding(10)
+                        .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                    .buttonStyle(.plain)
+                }
+            }
+            NavigationLink {
+                TripRegionListView(language: language)
+            } label: {
+                HStack(spacing: 12) {
+                    Image(systemName: "photo.on.rectangle.angled")
+                        .font(.title2.bold())
+                        .frame(width: 44, height: 44)
+                        .background(Color.black.opacity(0.15), in: RoundedRectangle(cornerRadius: 11))
+                    Text(t("browse")).font(.headline)
+                        .multilineTextAlignment(.leading)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Image(systemName: "chevron.right").font(.headline.bold())
+                }
+                .foregroundStyle(.black)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PlannerTheme.cyan, in: RoundedRectangle(cornerRadius: 14))
+            }
+            .buttonStyle(.plain)
+            Text(t("browseNote")).font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
-    private func addCustomPlace() {
-        let query = customQuery.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !query.isEmpty, !searching else { return }
+    private func runSearch() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty, !searching else { return }
         searching = true
         searchFailed = false
+        searchResults = []
         Task { @MainActor in
             let request = MKLocalSearch.Request()
-            request.naturalLanguageQuery = query
+            request.naturalLanguageQuery = text
             request.region = MKCoordinateRegion(
                 center: CLLocationCoordinate2D(latitude: 36.2, longitude: 137.5),
                 span: MKCoordinateSpan(latitudeDelta: 22, longitudeDelta: 24)
             )
             let response = try? await MKLocalSearch(request: request).start()
             searching = false
-            guard let item = response?.mapItems.first(where: { TripCatalog.isInJapan($0.placemark.coordinate) }) else {
-                searchFailed = true
-                return
+            let items = (response?.mapItems ?? []).filter { TripCatalog.isInJapan($0.placemark.coordinate) }
+            searchResults = items.prefix(6).map { item in
+                let mark = item.placemark
+                let area = [mark.administrativeArea, mark.locality, mark.subLocality]
+                    .compactMap { $0 }
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " ")
+                return TripSearchResult(name: item.name ?? text, area: area, coordinate: mark.coordinate)
             }
-            let coordinate = item.placemark.coordinate
-            let name = item.name ?? query
-            let place = TripPlace(
-                id: "custom-" + UUID().uuidString,
-                nameJa: name,
-                nameEn: name,
-                lat: coordinate.latitude,
-                lng: coordinate.longitude,
-                region: TripCatalog.nearestRegion(lat: coordinate.latitude, lng: coordinate.longitude),
-                stay: 1.0
-            )
-            customPlaces = customPlaces + [place]
-            customQuery = ""
-            needPlace = false
+            searchFailed = searchResults.isEmpty
         }
+    }
+
+    private func addSearchResult(_ item: TripSearchResult) {
+        let place = TripPlace(
+            id: "custom-" + UUID().uuidString,
+            nameJa: item.name,
+            nameEn: item.name,
+            areaJa: item.area,
+            areaEn: item.area,
+            lat: item.coordinate.latitude,
+            lng: item.coordinate.longitude,
+            region: TripCatalog.nearestRegion(lat: item.coordinate.latitude, lng: item.coordinate.longitude),
+            hours: 2.0,
+            wiki: item.name
+        )
+        customPlaces = customPlaces + [place]
+        searchResults = []
+        query = ""
     }
 
     private var selectedSection: some View {
@@ -9154,9 +9611,15 @@ private struct MultiDayTripPlannerView: View {
                 card {
                     Text(t("selected") + " (\(places.count))").font(.headline).foregroundStyle(PlannerTheme.amber)
                     ForEach(places) { place in
-                        HStack {
-                            Image(systemName: "mappin.circle.fill").foregroundStyle(PlannerTheme.cyan)
-                            Text(place.name(language)).font(.subheadline)
+                        HStack(spacing: 10) {
+                            TripSpotPhoto(place: place, language: language, height: 46)
+                                .frame(width: 58)
+                                .clipShape(RoundedRectangle(cornerRadius: 8))
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(place.name(language)).font(.subheadline.bold())
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Text(place.area(language)).font(.caption).foregroundStyle(.secondary)
+                            }
                             Spacer()
                             Button(t("remove")) { remove(place) }
                                 .font(.footnote.bold())
@@ -9219,7 +9682,7 @@ private struct MultiDayTripPlannerView: View {
                         .padding(.horizontal, 12).padding(.vertical, 5)
                         .background(PlannerTheme.accent(index), in: Capsule())
                     ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                        stepRow(step, stays: result.stays)
+                        stepRow(step)
                     }
                 }
                 .padding(14)
@@ -9243,15 +9706,15 @@ private struct MultiDayTripPlannerView: View {
     }
 
     @ViewBuilder
-    private func stepRow(_ step: TripStep, stays: [String: Double]) -> some View {
+    private func stepRow(_ step: TripStep) -> some View {
         switch step {
         case let .arrive(airport):
             row(icon: "airplane.arrival", color: PlannerTheme.cyan, title: t("arrive") + "：" + airport.name(language))
         case let .move(from, to, mode):
-            if TripPlanEngine.distanceKm(from, to) >= 0.5 {
+            if TripPlanEngine.distanceKm(from, to) >= 0.3 {
                 VStack(alignment: .leading, spacing: 4) {
                     row(icon: icon(for: mode), color: PlannerTheme.violet, title: from.name(language) + " → " + to.name(language), detail: modeText(mode))
-                    if let url = routeURL(from, to, mode) {
+                    if let url = TripLinks.route(from, to, mode) {
                         Link(destination: url) {
                             Label(t("route"), systemImage: "map")
                                 .font(.footnote.bold())
@@ -9262,21 +9725,29 @@ private struct MultiDayTripPlannerView: View {
                 }
             }
         case let .visit(place, continued):
-            HStack(alignment: .top) {
-                row(icon: "mappin.and.ellipse", color: PlannerTheme.amber,
-                    title: (continued ? t("continued") : t("visit")) + "：" + place.name(language),
-                    detail: continued ? nil : stayText(stays[place.id] ?? place.stay))
+            HStack(alignment: .top, spacing: 10) {
+                TripSpotPhoto(place: place, language: language, height: 54)
+                    .frame(width: 72)
+                    .clipShape(RoundedRectangle(cornerRadius: 9))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(place.name(language) + (continued ? t("continued") : ""))
+                        .font(.subheadline.bold()).foregroundStyle(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Text(place.area(language) + (continued ? "" : " · " + TripPlanText.hours(place.hours, language)))
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 4)
-                if let url = mapURL(place) {
+                if let url = TripLinks.map(place) {
                     Link(t("map"), destination: url)
                         .font(.footnote.bold())
                         .foregroundStyle(PlannerTheme.cyan)
                 }
             }
         case let .stay(place):
-            row(icon: "bed.double.fill", color: PlannerTheme.pink, title: t("stay") + "：" + place.name(language))
+            row(icon: "bed.double.fill", color: PlannerTheme.pink, title: t("stay") + "：" + place.area(language))
         case let .free(place):
-            row(icon: "sun.max.fill", color: PlannerTheme.amber, title: t("free") + "：" + place.name(language), detail: t("freeHint"))
+            row(icon: "sun.max.fill", color: PlannerTheme.amber, title: t("free") + "：" + place.area(language), detail: t("freeHint"))
         case let .depart(airport):
             row(icon: "airplane.departure", color: PlannerTheme.cyan, title: t("depart") + "：" + airport.name(language))
         }
@@ -9315,31 +9786,5 @@ private struct MultiDayTripPlannerView: View {
         case .local: return t("modeLocal")
         case .short: return t("modeShort")
         }
-    }
-
-    private func stayText(_ days: Double) -> String {
-        if days <= 0.5 { return t("halfDay") }
-        let number = days.rounded() == days ? String(Int(days)) : String(format: "%.1f", days)
-        return String(format: t("about"), number)
-    }
-
-    private func mapURL(_ place: TripPlace) -> URL? {
-        var parts = URLComponents(string: "https://www.google.com/maps/search/")
-        parts?.queryItems = [
-            URLQueryItem(name: "api", value: "1"),
-            URLQueryItem(name: "query", value: "\(place.lat),\(place.lng)")
-        ]
-        return parts?.url
-    }
-
-    private func routeURL(_ from: TripPlace, _ to: TripPlace, _ mode: TripMoveMode) -> URL? {
-        var parts = URLComponents(string: "https://www.google.com/maps/dir/")
-        parts?.queryItems = [
-            URLQueryItem(name: "api", value: "1"),
-            URLQueryItem(name: "origin", value: "\(from.lat),\(from.lng)"),
-            URLQueryItem(name: "destination", value: "\(to.lat),\(to.lng)"),
-            URLQueryItem(name: "travelmode", value: mode == .short ? "walking" : "transit")
-        ]
-        return parts?.url
     }
 }
