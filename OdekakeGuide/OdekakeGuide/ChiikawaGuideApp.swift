@@ -1316,6 +1316,7 @@ private struct PlannerView: View {
                     .fixedSize(horizontal: false, vertical: true)
                 featuredHomeEntry
                 originalCourseEntry
+                tripPlannerEntry
                 if !savedItineraryData.isEmpty {
                     Button { resumeItinerary() } label: {
                         Label(ux("resume"), systemImage: "bookmark.fill")
@@ -3995,6 +3996,47 @@ private struct PlannerView: View {
                 .padding(13)
                 .background(Color(red: 0.12, green: 0.13, blue: 0.13), in: RoundedRectangle(cornerRadius: 12))
                 .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color(red: 0.38, green: 0.32, blue: 0.20), lineWidth: 1))
+        }
+        .padding(.vertical, 3)
+    }
+
+    private var tripPlannerEntry: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            NavigationLink {
+                MultiDayTripPlannerView(language: language)
+            } label: {
+                HStack(spacing: 13) {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 22, weight: .bold))
+                        .frame(width: 44, height: 44)
+                        .background(PlannerTheme.cyan.opacity(0.18), in: Circle())
+                        .overlay(Circle().stroke(.white.opacity(0.65), lineWidth: 1.5))
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(TripPlanText.get("open", language))
+                            .font(.system(size: 16, weight: .heavy))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.5)
+                            .allowsTightening(true)
+                        Text(TripPlanText.get("tagline", language))
+                            .font(.caption2.bold())
+                            .foregroundStyle(Color.white.opacity(0.80))
+                            .padding(.horizontal, 9).padding(.vertical, 4)
+                            .background(Color(red: 0.10, green: 0.22, blue: 0.26), in: RoundedRectangle(cornerRadius: 6))
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                    Image(systemName: "chevron.right").font(.headline.bold())
+                }
+                .foregroundStyle(.white)
+                .padding(.horizontal, 14).padding(.vertical, 12)
+                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
+                .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+                .overlay(RoundedRectangle(cornerRadius: 18).stroke(PlannerTheme.cyan.opacity(0.45), lineWidth: 1.3))
+            }
+            Text(TripPlanText.get("entryNote", language))
+                .font(.subheadline)
+                .foregroundStyle(Color(red: 0.84, green: 0.88, blue: 0.90))
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(13)
+                .background(Color(red: 0.11, green: 0.13, blue: 0.14), in: RoundedRectangle(cornerRadius: 12))
         }
         .padding(.vertical, 3)
     }
@@ -8462,3 +8504,842 @@ private enum RegisteredStays {
     ]
 }
 
+// MARK: - Multi-day trip planner (MULTI_DAY_TRIP_20261201)
+// Builds a whole-trip plan from the arrival airport, the departure airport, the
+// number of days and the places the traveller wants to visit. Travel hours are
+// used only internally to order the places and fit them into days; the screen
+// never shows a synthesized duration and links to the map for real times.
+
+private struct TripPlace: Identifiable, Hashable, Codable {
+    let id: String
+    let nameJa: String
+    let nameEn: String
+    let lat: Double
+    let lng: Double
+    let region: String
+    // Recommended sightseeing time in days (0.5 = half a day).
+    let stay: Double
+
+    func name(_ language: GuideLanguage) -> String {
+        switch language {
+        case .ja, .zh, .zht: return nameJa
+        default: return nameEn
+        }
+    }
+}
+
+private enum TripMoveMode {
+    case short, local, rail, flight
+}
+
+private enum TripStep {
+    case arrive(TripPlace)
+    case move(TripPlace, TripPlace, TripMoveMode)
+    case visit(TripPlace, continued: Bool)
+    case stay(TripPlace)
+    case free(TripPlace)
+    case depart(TripPlace)
+}
+
+private struct TripPlanResult {
+    let days: [[TripStep]]
+    let skipped: [TripPlace]
+    let stays: [String: Double]
+    let visitedCount: Int
+}
+
+private enum TripCatalog {
+    static let regionOrder = ["hokkaido", "tohoku", "kanto", "chubu", "kansai", "chugoku", "shikoku", "kyushu", "okinawa"]
+
+    private static func place(_ id: String, _ ja: String, _ en: String, _ lat: Double, _ lng: Double, _ region: String, _ stay: Double) -> TripPlace {
+        TripPlace(id: id, nameJa: ja, nameEn: en, lat: lat, lng: lng, region: region, stay: stay)
+    }
+
+    static let airports: [TripPlace] = [
+        place("nrt", "成田空港", "Narita Airport (NRT)", 35.772, 140.393, "kanto", 0),
+        place("hnd", "羽田空港", "Haneda Airport (HND)", 35.549, 139.780, "kanto", 0),
+        place("kix", "関西空港", "Kansai Airport (KIX)", 34.434, 135.244, "kansai", 0),
+        place("itm", "大阪（伊丹）空港", "Osaka Itami Airport (ITM)", 34.785, 135.438, "kansai", 0),
+        place("ngo", "中部国際空港（名古屋）", "Chubu Centrair Airport, Nagoya (NGO)", 34.858, 136.805, "chubu", 0),
+        place("cts", "新千歳空港（札幌）", "New Chitose Airport, Sapporo (CTS)", 42.775, 141.692, "hokkaido", 0),
+        place("fuk", "福岡空港", "Fukuoka Airport (FUK)", 33.585, 130.451, "kyushu", 0),
+        place("oka", "那覇空港（沖縄）", "Naha Airport, Okinawa (OKA)", 26.206, 127.646, "okinawa", 0),
+        place("sdj", "仙台空港", "Sendai Airport (SDJ)", 38.139, 140.917, "tohoku", 0),
+        place("hkd", "函館空港", "Hakodate Airport (HKD)", 41.770, 140.822, "hokkaido", 0),
+        place("kij", "新潟空港", "Niigata Airport (KIJ)", 37.956, 139.121, "chubu", 0),
+        place("kmq", "小松空港（金沢）", "Komatsu Airport, Kanazawa (KMQ)", 36.395, 136.407, "chubu", 0),
+        place("ukb", "神戸空港", "Kobe Airport (UKB)", 34.633, 135.224, "kansai", 0),
+        place("okj", "岡山空港", "Okayama Airport (OKJ)", 34.757, 133.855, "chugoku", 0),
+        place("hij", "広島空港", "Hiroshima Airport (HIJ)", 34.436, 132.919, "chugoku", 0),
+        place("tak", "高松空港", "Takamatsu Airport (TAK)", 34.214, 134.016, "shikoku", 0),
+        place("myj", "松山空港", "Matsuyama Airport (MYJ)", 33.827, 132.700, "shikoku", 0),
+        place("ngs", "長崎空港", "Nagasaki Airport (NGS)", 32.917, 129.914, "kyushu", 0),
+        place("kmj", "熊本空港", "Kumamoto Airport (KMJ)", 32.837, 130.855, "kyushu", 0),
+        place("koj", "鹿児島空港", "Kagoshima Airport (KOJ)", 31.803, 130.719, "kyushu", 0)
+    ]
+
+    static let destinations: [TripPlace] = [
+        place("sapporo", "札幌", "Sapporo", 43.069, 141.351, "hokkaido", 1.0),
+        place("otaru", "小樽", "Otaru", 43.197, 140.994, "hokkaido", 0.5),
+        place("furano", "富良野・美瑛", "Furano & Biei", 43.342, 142.383, "hokkaido", 1.0),
+        place("noboribetsu", "登別温泉", "Noboribetsu Onsen", 42.492, 141.144, "hokkaido", 1.0),
+        place("hakodate", "函館", "Hakodate", 41.773, 140.726, "hokkaido", 1.0),
+        place("aomori", "青森", "Aomori", 40.829, 140.734, "tohoku", 1.0),
+        place("kakunodate", "角館", "Kakunodate", 39.594, 140.563, "tohoku", 0.5),
+        place("hiraizumi", "平泉", "Hiraizumi", 38.987, 141.114, "tohoku", 0.5),
+        place("sendai", "仙台", "Sendai", 38.260, 140.882, "tohoku", 0.5),
+        place("matsushima", "松島", "Matsushima", 38.369, 141.064, "tohoku", 0.5),
+        place("ginzan", "銀山温泉", "Ginzan Onsen", 38.570, 140.530, "tohoku", 1.0),
+        place("aizu", "会津若松", "Aizu-Wakamatsu", 37.495, 139.930, "tohoku", 1.0),
+        place("tokyo", "東京", "Tokyo", 35.681, 139.767, "kanto", 2.0),
+        place("yokohama", "横浜", "Yokohama", 35.454, 139.638, "kanto", 0.5),
+        place("kamakura", "鎌倉", "Kamakura", 35.319, 139.550, "kanto", 1.0),
+        place("hakone", "箱根", "Hakone", 35.233, 139.107, "kanto", 1.0),
+        place("nikko", "日光", "Nikko", 36.750, 139.599, "kanto", 1.0),
+        place("kawagoe", "川越", "Kawagoe", 35.925, 139.486, "kanto", 0.5),
+        place("kusatsu", "草津温泉", "Kusatsu Onsen", 36.622, 138.596, "kanto", 1.0),
+        place("fuji", "富士山・河口湖", "Mt. Fuji & Lake Kawaguchiko", 35.500, 138.765, "chubu", 1.0),
+        place("karuizawa", "軽井沢", "Karuizawa", 36.343, 138.635, "chubu", 1.0),
+        place("matsumoto", "松本", "Matsumoto", 36.238, 137.969, "chubu", 1.0),
+        place("takayama", "高山", "Takayama", 36.146, 137.252, "chubu", 1.0),
+        place("shirakawago", "白川郷", "Shirakawa-go", 36.257, 136.906, "chubu", 0.5),
+        place("kanazawa", "金沢", "Kanazawa", 36.578, 136.648, "chubu", 1.0),
+        place("nagoya", "名古屋", "Nagoya", 35.170, 136.882, "chubu", 1.0),
+        place("ise", "伊勢", "Ise", 34.455, 136.725, "kansai", 1.0),
+        place("kyoto", "京都", "Kyoto", 34.985, 135.758, "kansai", 2.0),
+        place("nara", "奈良", "Nara", 34.685, 135.805, "kansai", 1.0),
+        place("osaka", "大阪", "Osaka", 34.702, 135.496, "kansai", 1.5),
+        place("kobe", "神戸", "Kobe", 34.690, 135.196, "kansai", 0.5),
+        place("himeji", "姫路", "Himeji", 34.839, 134.694, "kansai", 0.5),
+        place("koyasan", "高野山", "Mount Koya (Koyasan)", 34.213, 135.586, "kansai", 1.0),
+        place("kurashiki", "倉敷", "Kurashiki", 34.601, 133.772, "chugoku", 0.5),
+        place("hiroshima", "広島", "Hiroshima", 34.397, 132.475, "chugoku", 1.0),
+        place("miyajima", "宮島", "Miyajima", 34.296, 132.320, "chugoku", 0.5),
+        place("naoshima", "直島", "Naoshima", 34.460, 133.995, "shikoku", 1.0),
+        place("takamatsu", "高松", "Takamatsu", 34.350, 134.047, "shikoku", 0.5),
+        place("matsuyama", "松山・道後温泉", "Matsuyama & Dogo Onsen", 33.852, 132.786, "shikoku", 1.0),
+        place("fukuoka", "福岡", "Fukuoka", 33.590, 130.420, "kyushu", 1.0),
+        place("nagasaki", "長崎", "Nagasaki", 32.750, 129.877, "kyushu", 1.0),
+        place("kumamoto", "熊本", "Kumamoto", 32.806, 130.706, "kyushu", 0.5),
+        place("aso", "阿蘇", "Mt. Aso", 32.884, 131.104, "kyushu", 1.0),
+        place("yufuin", "由布院", "Yufuin", 33.265, 131.355, "kyushu", 0.5),
+        place("beppu", "別府", "Beppu", 33.280, 131.500, "kyushu", 1.0),
+        place("kagoshima", "鹿児島", "Kagoshima", 31.584, 130.541, "kyushu", 1.0),
+        place("naha", "那覇（沖縄本島）", "Naha (Okinawa Main Island)", 26.212, 127.679, "okinawa", 2.0),
+        place("ishigaki", "石垣島", "Ishigaki Island", 24.340, 124.156, "okinawa", 2.0)
+    ]
+
+    static func airport(_ id: String) -> TripPlace {
+        airports.first { $0.id == id } ?? airports[0]
+    }
+
+    static func isInJapan(_ coordinate: CLLocationCoordinate2D) -> Bool {
+        (20.0...46.0).contains(coordinate.latitude) && (122.0...154.0).contains(coordinate.longitude)
+    }
+
+    /// Region of a free-text place: the region of the nearest listed destination.
+    static func nearestRegion(lat: Double, lng: Double) -> String {
+        let probe = TripPlace(id: "probe", nameJa: "", nameEn: "", lat: lat, lng: lng, region: "", stay: 0)
+        return destinations.min {
+            TripPlanEngine.distanceKm(probe, $0) < TripPlanEngine.distanceKm(probe, $1)
+        }?.region ?? "kanto"
+    }
+}
+
+private enum TripPlanEngine {
+    // A sightseeing day is treated as about eight usable hours.
+    private static let hoursPerDay = 8.0
+
+    static func distanceKm(_ a: TripPlace, _ b: TripPlace) -> Double {
+        let radius = 6371.0
+        let dLat = (b.lat - a.lat) * .pi / 180
+        let dLng = (b.lng - a.lng) * .pi / 180
+        let h = sin(dLat / 2) * sin(dLat / 2)
+            + cos(a.lat * .pi / 180) * cos(b.lat * .pi / 180) * sin(dLng / 2) * sin(dLng / 2)
+        return 2 * radius * asin(min(1, sqrt(h)))
+    }
+
+    static func mode(_ a: TripPlace, _ b: TripPlace) -> TripMoveMode {
+        let distance = distanceKm(a, b)
+        if distance < 3 { return .short }
+        let okinawaFlight = (a.region == "okinawa" || b.region == "okinawa") && (a.region != b.region || distance > 150)
+        if okinawaFlight || distance > 750 { return .flight }
+        if distance >= 80 { return .rail }
+        return .local
+    }
+
+    // Internal planning weight only. It is never displayed as a travel time.
+    static func hours(_ a: TripPlace, _ b: TripPlace) -> Double {
+        let distance = distanceKm(a, b)
+        switch mode(a, b) {
+        case .short: return 0.2
+        // Continuous at the 80 km boundary so mode changes do not distort the order.
+        case .local: return 0.3 + distance / 50
+        case .rail: return 1.9 + (distance - 80) / 180
+        case .flight: return 3.0 + distance / 700
+        }
+    }
+
+    static func plan(places: [TripPlace], arrival: TripPlace, departure: TripPlace, days: Int) -> TripPlanResult {
+        let dayLimit = max(2, days)
+        var kept = places
+        var skipped: [TripPlace] = []
+        // Start from the shortest sensible visit, then grow towards the recommendation.
+        var stays: [String: Double] = [:]
+        for place in places { stays[place.id] = minimumStay(place) }
+        var order = optimizedOrder(kept, start: arrival, end: departure)
+
+        // Not enough days: leave out the place whose absence gives the
+        // shortest remaining route, so far-off places go before nearby ones.
+        while !order.isEmpty && layout(order, stays: stays, arrival: arrival, departure: departure).count > dayLimit {
+            var bestIndex = 0
+            var bestScore = Double.infinity
+            var bestOrder: [TripPlace] = []
+            for (index, place) in order.enumerated() {
+                let rest = optimizedOrder(kept.filter { $0.id != place.id }, start: arrival, end: departure)
+                let score = routeCost(rest, start: arrival, end: departure) + (stays[place.id] ?? 0) * 0.01
+                if score < bestScore {
+                    bestScore = score
+                    bestIndex = index
+                    bestOrder = rest
+                }
+            }
+            let removed = order[bestIndex]
+            skipped.append(removed)
+            kept.removeAll { $0.id == removed.id }
+            order = bestOrder
+        }
+
+        // Spare time: lengthen visits, the least-covered place first.
+        var exhausted = Set<String>()
+        while true {
+            let candidates = order.filter {
+                !exhausted.contains($0.id) && (stays[$0.id] ?? 0) < $0.stay + 2.0
+            }
+            guard let next = candidates.min(by: {
+                (stays[$0.id] ?? 0) / max($0.stay, 0.5) < (stays[$1.id] ?? 0) / max($1.stay, 0.5)
+            }) else { break }
+            var trial = stays
+            trial[next.id] = (trial[next.id] ?? 0) + 0.5
+            if layout(order, stays: trial, arrival: arrival, departure: departure).count <= dayLimit {
+                stays = trial
+            } else {
+                exhausted.insert(next.id)
+            }
+        }
+
+        var days = layout(order, stays: stays, arrival: arrival, departure: departure)
+        // Days still left over become spare days at the last base before departure.
+        if days.count >= 2 && days.count < dayLimit {
+            var base = order.last ?? arrival
+            if case let .stay(place)? = days[days.count - 2].last { base = place }
+            let spare = dayLimit - days.count
+            for _ in 0..<spare {
+                days.insert([.free(base), .stay(base)], at: days.count - 1)
+            }
+        }
+        return TripPlanResult(days: days, skipped: skipped, stays: stays, visitedCount: order.count)
+    }
+
+    private static func minimumStay(_ place: TripPlace) -> Double {
+        place.stay >= 1.5 ? 1.0 : 0.5
+    }
+
+    private static func routeCost(_ route: [TripPlace], start: TripPlace, end: TripPlace) -> Double {
+        var cost = 0.0
+        var previous = start
+        for place in route {
+            cost += hours(previous, place)
+            previous = place
+        }
+        return cost + hours(previous, end)
+    }
+
+    /// Visiting order from the arrival airport to the departure airport:
+    /// nearest-neighbour start, then 2-opt improvement with fixed ends.
+    static func optimizedOrder(_ places: [TripPlace], start: TripPlace, end: TripPlace) -> [TripPlace] {
+        guard places.count > 1 else { return places }
+        var remaining = places
+        var route: [TripPlace] = []
+        var current = start
+        while !remaining.isEmpty {
+            var nearest = 0
+            for index in remaining.indices where hours(current, remaining[index]) < hours(current, remaining[nearest]) {
+                nearest = index
+            }
+            current = remaining.remove(at: nearest)
+            route.append(current)
+        }
+
+        var best = routeCost(route, start: start, end: end)
+        var improved = true
+        var rounds = 0
+        while improved && rounds < 200 {
+            improved = false
+            rounds += 1
+            for i in 0..<(route.count - 1) {
+                for j in (i + 1)..<route.count {
+                    var candidate = route
+                    candidate[i...j].reverse()
+                    let cost = routeCost(candidate, start: start, end: end)
+                    if cost < best - 0.001 {
+                        route = candidate
+                        best = cost
+                        improved = true
+                    }
+                }
+            }
+            // Or-opt: move a single place to a better position.
+            if !improved {
+                relocate: for i in route.indices {
+                    var rest = route
+                    let place = rest.remove(at: i)
+                    for j in 0...rest.count where j != i {
+                        var candidate = rest
+                        candidate.insert(place, at: j)
+                        let cost = routeCost(candidate, start: start, end: end)
+                        if cost < best - 0.001 {
+                            route = candidate
+                            best = cost
+                            improved = true
+                            break relocate
+                        }
+                    }
+                }
+            }
+        }
+        return route
+    }
+
+    /// Splits the ordered trip into days. Day 1 starts after arrival (about
+    /// half a day is left) and the last day ends with the trip to the airport.
+    static func layout(_ order: [TripPlace], stays: [String: Double], arrival: TripPlace, departure: TripPlace) -> [[TripStep]] {
+        var days: [[TripStep]] = [[.arrive(arrival)]]
+        var used = 0.5
+        var here = arrival
+
+        func startNewDay() {
+            days[days.count - 1].append(.stay(here))
+            days.append([])
+            used = 0
+        }
+
+        for place in order {
+            let travel = hours(here, place) / hoursPerDay
+            if used > 0 && used + travel > 1.1 { startNewDay() }
+            days[days.count - 1].append(.move(here, place, mode(here, place)))
+            used += travel
+            here = place
+
+            var remaining = stays[place.id] ?? place.stay
+            var continued = false
+            while remaining > 0.01 {
+                if 1.0 - used < 0.2 { startNewDay() }
+                let take = min(remaining, 1.0 - used)
+                days[days.count - 1].append(.visit(place, continued: continued))
+                continued = true
+                used += take
+                remaining -= take
+            }
+        }
+
+        // Allow time to reach the airport and check in.
+        let finalTravel = hours(here, departure) / hoursPerDay + 0.25
+        if used > 0 && used + finalTravel > 1.1 { startNewDay() }
+        days[days.count - 1].append(.move(here, departure, mode(here, departure)))
+        days[days.count - 1].append(.depart(departure))
+        return days
+    }
+}
+
+// Order of each array: [ja, ko, zh, en, th] (GuideLanguage.index).
+private enum TripPlanText {
+    private static let strings: [String: [String]] = [
+        "open": ["日本旅行プランを自動作成", "일본 여행 일정 자동 만들기", "自动生成日本旅行计划", "Auto-plan my Japan trip", "วางแผนเที่ยวญี่ปุ่นอัตโนมัติ"],
+        "tagline": ["何泊何日でも", "며칠이든 OK", "任意天数", "Any trip length", "กี่วันก็ได้"],
+        "entryNote": ["到着空港・日数・行きたい場所を入れるだけで、回る順番と毎日の予定を作ります。", "도착 공항·일수·가고 싶은 곳만 입력하면 방문 순서와 날짜별 일정을 만듭니다.", "只需输入到达机场、天数和想去的地方，即可生成游览顺序和每日行程。", "Enter your airport, trip length and places to visit, and we'll plan the order and each day.", "ใส่สนามบิน จำนวนวัน และสถานที่ที่อยากไป แล้วเราจะจัดลำดับและแผนแต่ละวันให้"],
+        "intro": ["① 空港 ② 日数 ③ 行きたい場所 の順に入力して「日程を作る」を押してください。", "① 공항 ② 일수 ③ 가고 싶은 곳을 입력하고 '일정 만들기'를 누르세요.", "请依次输入①机场 ②天数 ③想去的地方，然后点“生成行程”。", "Fill in ① airports ② trip length ③ places, then tap “Create itinerary”.", "กรอก ① สนามบิน ② จำนวนวัน ③ สถานที่ แล้วแตะ “สร้างแผนการเดินทาง”"],
+        "arrival": ["① 到着する空港", "① 도착 공항", "① 到达机场", "① Arrival airport", "① สนามบินที่มาถึง"],
+        "sameReturn": ["帰りも同じ空港から", "같은 공항에서 출국", "从同一机场离境", "Fly home from the same airport", "บินกลับจากสนามบินเดิม"],
+        "departure": ["帰りの空港", "출국 공항", "离境机场", "Departure airport", "สนามบินขากลับ"],
+        "days": ["② 旅行日数", "② 여행 일수", "② 旅行天数", "② Trip length", "② จำนวนวันเดินทาง"],
+        "nightsDays": ["%d泊%d日", "%d박 %d일", "%d晚%d天", "%d-night, %d-day trip", "%d คืน %d วัน"],
+        "places": ["③ 行きたい場所（いくつでも選べます）", "③ 가고 싶은 곳 (여러 개 선택 가능)", "③ 想去的地方（可多选）", "③ Places to visit (choose as many as you like)", "③ สถานที่ที่อยากไป (เลือกได้หลายแห่ง)"],
+        "addPlace": ["一覧にない場所を追加", "목록에 없는 장소 추가", "添加列表外的地点", "Add a place not on the list", "เพิ่มสถานที่ที่ไม่อยู่ในรายการ"],
+        "addPlaceHint": ["地名や観光地名を入力", "지명이나 관광지 이름 입력", "输入地名或景点名称", "Type a town or attraction", "พิมพ์ชื่อเมืองหรือสถานที่"],
+        "search": ["追加", "추가", "添加", "Add", "เพิ่ม"],
+        "notFound": ["日本国内で場所が見つかりませんでした。別の名前で試してください。", "일본에서 장소를 찾지 못했습니다. 다른 이름으로 시도하세요.", "未在日本找到该地点，请换个名称再试。", "No place found in Japan. Try another name.", "ไม่พบสถานที่ในญี่ปุ่น ลองใช้ชื่ออื่น"],
+        "selected": ["選んだ場所", "선택한 장소", "已选地点", "Selected places", "สถานที่ที่เลือก"],
+        "make": ["日程を作る", "일정 만들기", "生成行程", "Create itinerary", "สร้างแผนการเดินทาง"],
+        "needPlace": ["行きたい場所を1つ以上選んでください。", "가고 싶은 곳을 하나 이상 선택하세요.", "请至少选择一个地点。", "Choose at least one place.", "โปรดเลือกอย่างน้อยหนึ่งแห่ง"],
+        "resultTitle": ["おすすめの旅程", "추천 여행 일정", "推荐行程", "Suggested itinerary", "แผนเที่ยวที่แนะนำ"],
+        "day": ["%d日目", "%d일차", "第%d天", "Day %d", "วันที่ %d"],
+        "arrive": ["到着", "도착", "到达", "Arrive", "ถึง"],
+        "depart": ["帰国の飛行機", "귀국 항공편", "回国航班", "Fly home", "บินกลับ"],
+        "visit": ["観光", "관광", "观光", "Explore", "เที่ยวชม"],
+        "continued": ["観光（続き）", "관광 (계속)", "观光（续）", "Explore (continued)", "เที่ยวชม (ต่อ)"],
+        "stay": ["宿泊エリア", "숙박 지역", "住宿区域", "Stay near", "พักใกล้"],
+        "free": ["予備日・自由行動", "예비일·자유 일정", "备用日·自由活动", "Spare day / free time", "วันว่าง·เที่ยวอิสระ"],
+        "freeHint": ["近くへの日帰りや買い物、天気が悪い日の予備に。", "근교 당일치기나 쇼핑, 날씨가 나쁜 날의 예비일로.", "可用于周边一日游、购物或雨天备用。", "Use it for a nearby day trip, shopping or bad weather.", "ใช้เที่ยวใกล้ๆ ช้อปปิ้ง หรือสำรองวันฝนตก"],
+        "modeFlight": ["国内線で移動", "국내선으로 이동", "乘国内航班", "Domestic flight", "บินภายในประเทศ"],
+        "modeRail": ["新幹線・特急で移動", "신칸센·특급으로 이동", "乘新干线或特快", "Shinkansen or limited express", "ชินคันเซ็นหรือรถไฟด่วน"],
+        "modeLocal": ["電車・バスで移動", "전철·버스로 이동", "乘电车或巴士", "Local train or bus", "รถไฟท้องถิ่นหรือรถบัส"],
+        "modeShort": ["徒歩・タクシーで移動", "도보·택시로 이동", "步行或打车", "Walk or taxi", "เดินหรือแท็กซี่"],
+        "route": ["経路と所要時間を地図で見る", "지도에서 경로·소요 시간 보기", "在地图查看路线和时间", "See route and time on the map", "ดูเส้นทางและเวลาบนแผนที่"],
+        "map": ["地図", "지도", "地图", "Map", "แผนที่"],
+        "about": ["約%@日", "약 %@일", "约%@天", "About %@ day(s)", "ประมาณ %@ วัน"],
+        "halfDay": ["半日", "반나절", "半天", "Half a day", "ครึ่งวัน"],
+        "skipped": ["日数が足りないため今回は外した場所", "일수가 부족해 이번에는 뺀 장소", "因天数不足暂未安排的地点", "Left out: not enough days", "ไม่ได้รวม: จำนวนวันไม่พอ"],
+        "skippedHint": ["日数を増やすか、ほかの場所を外すと入ります。", "일수를 늘리거나 다른 장소를 빼면 들어갑니다.", "增加天数或移除其他地点即可加入。", "Add days or remove another place to fit these in.", "เพิ่มวันหรือนำที่อื่นออกเพื่อใส่สถานที่เหล่านี้"],
+        "tooShort": ["この日数では観光の時間が取れません。日数を増やしてください。", "이 일수로는 관광 시간이 부족합니다. 일수를 늘려 주세요.", "此天数无法安排观光，请增加天数。", "There is no time for sightseeing in this many days. Please add days.", "จำนวนวันนี้ไม่พอสำหรับเที่ยว โปรดเพิ่มวัน"],
+        "note": ["順番と日数は計画用の目安です。移動時間や運行状況は「地図で見る」や各交通機関でご確認ください。", "순서와 일수는 계획용 참고입니다. 이동 시간과 운행 상황은 '지도에서 보기'나 각 교통기관에서 확인하세요.", "顺序和天数仅供规划参考，请通过“地图”或各交通机构确认时间与运行情况。", "The order and days are a planning guide. Check travel times and services on the map or with each operator.", "ลำดับและจำนวนวันเป็นแนวทางในการวางแผน โปรดตรวจเวลาเดินทางบนแผนที่หรือกับผู้ให้บริการ"],
+        "summary": ["%d か所を回るルート", "%d곳을 도는 루트", "游览%d个地点的路线", "Route through %d places", "เส้นทางผ่าน %d แห่ง"],
+        "remove": ["外す", "삭제", "移除", "Remove", "ลบ"],
+        "hokkaido": ["北海道", "홋카이도", "北海道", "Hokkaido", "ฮอกไกโด"],
+        "tohoku": ["東北", "도호쿠", "东北", "Tohoku", "โทโฮกุ"],
+        "kanto": ["関東", "간토", "关东", "Kanto", "คันโต"],
+        "chubu": ["中部", "주부", "中部", "Chubu", "ชูบุ"],
+        "kansai": ["関西", "간사이", "关西", "Kansai", "คันไซ"],
+        "chugoku": ["中国地方", "주고쿠", "中国地区", "Chugoku", "ชูโงกุ"],
+        "shikoku": ["四国", "시코쿠", "四国", "Shikoku", "ชิโกกุ"],
+        "kyushu": ["九州", "규슈", "九州", "Kyushu", "คิวชู"],
+        "okinawa": ["沖縄", "오키나와", "冲绳", "Okinawa", "โอกินาว่า"]
+    ]
+
+    static func get(_ key: String, _ language: GuideLanguage) -> String {
+        guard let values = strings[key], values.indices.contains(language.index) else { return key }
+        return VisitorCopy.show(values[language.index], language: language)
+    }
+}
+
+private struct MultiDayTripPlannerView: View {
+    let language: GuideLanguage
+
+    @AppStorage("japanDay.trip.arrival") private var arrivalID = "nrt"
+    @AppStorage("japanDay.trip.departure") private var departureID = "nrt"
+    @AppStorage("japanDay.trip.sameAirport") private var sameAirport = true
+    @AppStorage("japanDay.trip.days") private var tripDays = 7
+    @AppStorage("japanDay.trip.selected") private var selectedCSV = ""
+    @AppStorage("japanDay.trip.custom") private var customJSON = "[]"
+    @State private var customQuery = ""
+    @State private var searching = false
+    @State private var searchFailed = false
+    @State private var needPlace = false
+    @State private var result: TripPlanResult?
+
+    private func t(_ key: String) -> String { TripPlanText.get(key, language) }
+
+    private var selectedIDs: [String] {
+        selectedCSV.split(separator: ",").map(String.init).filter { !$0.isEmpty }
+    }
+
+    private var customPlaces: [TripPlace] {
+        get { (try? JSONDecoder().decode([TripPlace].self, from: Data(customJSON.utf8))) ?? [] }
+        nonmutating set {
+            if let data = try? JSONEncoder().encode(newValue),
+               let text = String(data: data, encoding: .utf8) {
+                customJSON = text
+            }
+        }
+    }
+
+    private var chosenPlaces: [TripPlace] {
+        let ids = Set(selectedIDs)
+        return TripCatalog.destinations.filter { ids.contains($0.id) } + customPlaces
+    }
+
+    private var arrival: TripPlace { TripCatalog.airport(arrivalID) }
+    private var departure: TripPlace { TripCatalog.airport(sameAirport ? arrivalID : departureID) }
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    Text(t("intro"))
+                        .font(.subheadline)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    airportSection
+                    daysSection
+                    placesSection
+                    customSection
+                    selectedSection
+                    makeButton
+                    if let result {
+                        resultSection(result).id("tripResult")
+                    }
+                }
+                .padding()
+            }
+            .background(PlannerTheme.background.ignoresSafeArea())
+            .onChange(of: result == nil) { isEmpty in
+                guard !isEmpty else { return }
+                DispatchQueue.main.async {
+                    withAnimation { proxy.scrollTo("tripResult", anchor: .top) }
+                }
+            }
+        }
+        .navigationTitle(t("open"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onChange(of: arrivalID) { _ in result = nil }
+        .onChange(of: departureID) { _ in result = nil }
+        .onChange(of: sameAirport) { _ in result = nil }
+        .onChange(of: tripDays) { _ in result = nil }
+        .onChange(of: selectedCSV) { _ in result = nil }
+        .onChange(of: customJSON) { _ in result = nil }
+    }
+
+    private func card<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 12) { content() }
+            .padding(14)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var airportSection: some View {
+        card {
+            Text(t("arrival")).font(.headline).foregroundStyle(PlannerTheme.amber)
+            Picker(t("arrival"), selection: $arrivalID) {
+                ForEach(TripCatalog.airports) { airport in
+                    Text(airport.name(language)).tag(airport.id)
+                }
+            }
+            .pickerStyle(.menu)
+            .tint(.white)
+            Toggle(t("sameReturn"), isOn: $sameAirport)
+                .tint(PlannerTheme.cyan)
+            if !sameAirport {
+                Text(t("departure")).font(.subheadline.bold())
+                Picker(t("departure"), selection: $departureID) {
+                    ForEach(TripCatalog.airports) { airport in
+                        Text(airport.name(language)).tag(airport.id)
+                    }
+                }
+                .pickerStyle(.menu)
+                .tint(.white)
+            }
+        }
+    }
+
+    private var daysSection: some View {
+        card {
+            Text(t("days")).font(.headline).foregroundStyle(PlannerTheme.amber)
+            Stepper(value: $tripDays, in: 2...21) {
+                Text(String(format: t("nightsDays"), tripDays - 1, tripDays))
+                    .font(.title3.bold())
+            }
+        }
+    }
+
+    private var placesSection: some View {
+        card {
+            Text(t("places")).font(.headline).foregroundStyle(PlannerTheme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+            ForEach(TripCatalog.regionOrder, id: \.self) { region in
+                Text(t(region)).font(.subheadline.bold()).foregroundStyle(.secondary)
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 132), spacing: 8)], alignment: .leading, spacing: 8) {
+                    ForEach(TripCatalog.destinations.filter { $0.region == region }) { place in
+                        placeButton(place)
+                    }
+                }
+            }
+        }
+    }
+
+    private func placeButton(_ place: TripPlace) -> some View {
+        let isOn = selectedIDs.contains(place.id)
+        return Button {
+            toggle(place.id)
+        } label: {
+            HStack(spacing: 6) {
+                Image(systemName: isOn ? "checkmark.circle.fill" : "circle")
+                Text(place.name(language))
+                    .font(.subheadline.bold())
+                    .lineLimit(2)
+                    .minimumScaleFactor(0.75)
+                    .multilineTextAlignment(.leading)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 9)
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+            .foregroundStyle(isOn ? Color.black : Color.white)
+            .background(isOn ? PlannerTheme.cyan : PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? [.isSelected] : [])
+    }
+
+    private func toggle(_ id: String) {
+        var ids = selectedIDs
+        if let index = ids.firstIndex(of: id) {
+            ids.remove(at: index)
+        } else {
+            ids.append(id)
+        }
+        selectedCSV = ids.joined(separator: ",")
+        needPlace = false
+    }
+
+    private var customSection: some View {
+        card {
+            Text(t("addPlace")).font(.headline).foregroundStyle(PlannerTheme.amber)
+            HStack(spacing: 8) {
+                TextField(t("addPlaceHint"), text: $customQuery)
+                    .textInputAutocapitalization(.never)
+                    .submitLabel(.search)
+                    .onSubmit { addCustomPlace() }
+                    .padding(11)
+                    .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+                Button {
+                    addCustomPlace()
+                } label: {
+                    if searching {
+                        ProgressView().tint(.black).frame(width: 56, height: 44)
+                    } else {
+                        Text(t("search")).font(.subheadline.bold())
+                            .frame(width: 56, height: 44)
+                    }
+                }
+                .foregroundStyle(.black)
+                .background(PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 10))
+                .buttonStyle(.plain)
+                .disabled(searching)
+            }
+            if searchFailed {
+                Text(t("notFound")).font(.footnote).foregroundStyle(PlannerTheme.coral)
+            }
+        }
+    }
+
+    private func addCustomPlace() {
+        let query = customQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty, !searching else { return }
+        searching = true
+        searchFailed = false
+        Task { @MainActor in
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = query
+            request.region = MKCoordinateRegion(
+                center: CLLocationCoordinate2D(latitude: 36.2, longitude: 137.5),
+                span: MKCoordinateSpan(latitudeDelta: 22, longitudeDelta: 24)
+            )
+            let response = try? await MKLocalSearch(request: request).start()
+            searching = false
+            guard let item = response?.mapItems.first(where: { TripCatalog.isInJapan($0.placemark.coordinate) }) else {
+                searchFailed = true
+                return
+            }
+            let coordinate = item.placemark.coordinate
+            let name = item.name ?? query
+            let place = TripPlace(
+                id: "custom-" + UUID().uuidString,
+                nameJa: name,
+                nameEn: name,
+                lat: coordinate.latitude,
+                lng: coordinate.longitude,
+                region: TripCatalog.nearestRegion(lat: coordinate.latitude, lng: coordinate.longitude),
+                stay: 1.0
+            )
+            customPlaces = customPlaces + [place]
+            customQuery = ""
+            needPlace = false
+        }
+    }
+
+    private var selectedSection: some View {
+        let places = chosenPlaces
+        return Group {
+            if !places.isEmpty {
+                card {
+                    Text(t("selected") + " (\(places.count))").font(.headline).foregroundStyle(PlannerTheme.amber)
+                    ForEach(places) { place in
+                        HStack {
+                            Image(systemName: "mappin.circle.fill").foregroundStyle(PlannerTheme.cyan)
+                            Text(place.name(language)).font(.subheadline)
+                            Spacer()
+                            Button(t("remove")) { remove(place) }
+                                .font(.footnote.bold())
+                                .foregroundStyle(PlannerTheme.coral)
+                                .buttonStyle(.plain)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func remove(_ place: TripPlace) {
+        if place.id.hasPrefix("custom-") {
+            customPlaces = customPlaces.filter { $0.id != place.id }
+        } else {
+            selectedCSV = selectedIDs.filter { $0 != place.id }.joined(separator: ",")
+        }
+    }
+
+    private var makeButton: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button {
+                let places = chosenPlaces
+                guard !places.isEmpty else {
+                    needPlace = true
+                    return
+                }
+                result = TripPlanEngine.plan(places: places, arrival: arrival, departure: departure, days: tripDays)
+            } label: {
+                Label(t("make"), systemImage: "wand.and.stars")
+                    .font(.headline)
+                    .frame(maxWidth: .infinity, minHeight: 56)
+                    .foregroundStyle(.black)
+                    .background(PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 16))
+            }
+            .buttonStyle(.plain)
+            if needPlace {
+                Text(t("needPlace")).font(.footnote).foregroundStyle(PlannerTheme.coral)
+            }
+        }
+    }
+
+    // MARK: Result
+
+    private func resultSection(_ result: TripPlanResult) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text(t("resultTitle")).font(.title2.bold()).foregroundStyle(.white)
+            Text(String(format: t("nightsDays"), tripDays - 1, tripDays) + " · " + String(format: t("summary"), result.visitedCount))
+                .font(.subheadline.bold()).foregroundStyle(PlannerTheme.cyan)
+            if result.visitedCount == 0 {
+                Text(t("tooShort")).font(.subheadline).foregroundStyle(PlannerTheme.coral)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            ForEach(Array(result.days.enumerated()), id: \.offset) { index, steps in
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(String(format: t("day"), index + 1))
+                        .font(.headline.bold())
+                        .foregroundStyle(.black)
+                        .padding(.horizontal, 12).padding(.vertical, 5)
+                        .background(PlannerTheme.accent(index), in: Capsule())
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                        stepRow(step, stays: result.stays)
+                    }
+                }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+            }
+            if !result.skipped.isEmpty {
+                card {
+                    Text(t("skipped")).font(.headline).foregroundStyle(PlannerTheme.coral)
+                    ForEach(result.skipped) { place in
+                        Label(place.name(language), systemImage: "minus.circle")
+                            .font(.subheadline)
+                    }
+                    Text(t("skippedHint")).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Text(t("note")).font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder
+    private func stepRow(_ step: TripStep, stays: [String: Double]) -> some View {
+        switch step {
+        case let .arrive(airport):
+            row(icon: "airplane.arrival", color: PlannerTheme.cyan, title: t("arrive") + "：" + airport.name(language))
+        case let .move(from, to, mode):
+            if TripPlanEngine.distanceKm(from, to) >= 0.5 {
+                VStack(alignment: .leading, spacing: 4) {
+                    row(icon: icon(for: mode), color: PlannerTheme.violet, title: from.name(language) + " → " + to.name(language), detail: modeText(mode))
+                    if let url = routeURL(from, to, mode) {
+                        Link(destination: url) {
+                            Label(t("route"), systemImage: "map")
+                                .font(.footnote.bold())
+                                .foregroundStyle(PlannerTheme.cyan)
+                        }
+                        .padding(.leading, 38)
+                    }
+                }
+            }
+        case let .visit(place, continued):
+            HStack(alignment: .top) {
+                row(icon: "mappin.and.ellipse", color: PlannerTheme.amber,
+                    title: (continued ? t("continued") : t("visit")) + "：" + place.name(language),
+                    detail: continued ? nil : stayText(stays[place.id] ?? place.stay))
+                Spacer(minLength: 4)
+                if let url = mapURL(place) {
+                    Link(t("map"), destination: url)
+                        .font(.footnote.bold())
+                        .foregroundStyle(PlannerTheme.cyan)
+                }
+            }
+        case let .stay(place):
+            row(icon: "bed.double.fill", color: PlannerTheme.pink, title: t("stay") + "：" + place.name(language))
+        case let .free(place):
+            row(icon: "sun.max.fill", color: PlannerTheme.amber, title: t("free") + "：" + place.name(language), detail: t("freeHint"))
+        case let .depart(airport):
+            row(icon: "airplane.departure", color: PlannerTheme.cyan, title: t("depart") + "：" + airport.name(language))
+        }
+    }
+
+    private func row(icon: String, color: Color, title: String, detail: String? = nil) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: icon)
+                .font(.subheadline.bold())
+                .foregroundStyle(color)
+                .frame(width: 28)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title).font(.subheadline.bold()).foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail {
+                    Text(detail).font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        }
+    }
+
+    private func icon(for mode: TripMoveMode) -> String {
+        switch mode {
+        case .flight: return "airplane"
+        case .rail: return "tram.fill"
+        case .local: return "bus.fill"
+        case .short: return "figure.walk"
+        }
+    }
+
+    private func modeText(_ mode: TripMoveMode) -> String {
+        switch mode {
+        case .flight: return t("modeFlight")
+        case .rail: return t("modeRail")
+        case .local: return t("modeLocal")
+        case .short: return t("modeShort")
+        }
+    }
+
+    private func stayText(_ days: Double) -> String {
+        if days <= 0.5 { return t("halfDay") }
+        let number = days.rounded() == days ? String(Int(days)) : String(format: "%.1f", days)
+        return String(format: t("about"), number)
+    }
+
+    private func mapURL(_ place: TripPlace) -> URL? {
+        var parts = URLComponents(string: "https://www.google.com/maps/search/")
+        parts?.queryItems = [
+            URLQueryItem(name: "api", value: "1"),
+            URLQueryItem(name: "query", value: "\(place.lat),\(place.lng)")
+        ]
+        return parts?.url
+    }
+
+    private func routeURL(_ from: TripPlace, _ to: TripPlace, _ mode: TripMoveMode) -> URL? {
+        var parts = URLComponents(string: "https://www.google.com/maps/dir/")
+        parts?.queryItems = [
+            URLQueryItem(name: "api", value: "1"),
+            URLQueryItem(name: "origin", value: "\(from.lat),\(from.lng)"),
+            URLQueryItem(name: "destination", value: "\(to.lat),\(to.lng)"),
+            URLQueryItem(name: "travelmode", value: mode == .short ? "walking" : "transit")
+        ]
+        return parts?.url
+    }
+}
