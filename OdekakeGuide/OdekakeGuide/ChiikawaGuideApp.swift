@@ -1314,9 +1314,9 @@ private struct PlannerView: View {
                     .accessibilityHidden(true)
                 Text(text("tagline")).font(.headline).foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
+                tripPlannerEntry
                 featuredHomeEntry
                 originalCourseEntry
-                tripPlannerEntry
                 if !savedItineraryData.isEmpty {
                     Button { resumeItinerary() } label: {
                         Label(ux("resume"), systemImage: "bookmark.fill")
@@ -4000,45 +4000,78 @@ private struct PlannerView: View {
         .padding(.vertical, 3)
     }
 
+    // The main entry of the home screen: whole-trip planning from the sights
+    // the traveller wants to see. Shown first and larger than other entries.
     private var tripPlannerEntry: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            NavigationLink {
-                MultiDayTripPlannerView(language: language)
-            } label: {
-                HStack(spacing: 13) {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.system(size: 22, weight: .bold))
-                        .frame(width: 44, height: 44)
-                        .background(PlannerTheme.cyan.opacity(0.18), in: Circle())
-                        .overlay(Circle().stroke(.white.opacity(0.65), lineWidth: 1.5))
-                    VStack(alignment: .leading, spacing: 5) {
+        NavigationLink {
+            MultiDayTripPlannerView(language: language)
+        } label: {
+            VStack(alignment: .leading, spacing: 14) {
+                HStack(alignment: .top, spacing: 14) {
+                    ZStack {
+                        Circle()
+                            .fill(Color.white.opacity(0.22))
+                            .frame(width: 62, height: 62)
+                        Image(systemName: "airplane.departure")
+                            .font(.system(size: 28, weight: .bold))
+                            .foregroundStyle(.white)
+                    }
+                    VStack(alignment: .leading, spacing: 6) {
+                        Text("NEW")
+                            .font(.caption2.weight(.black))
+                            .tracking(1.5)
+                            .foregroundStyle(.black)
+                            .padding(.horizontal, 8).padding(.vertical, 3)
+                            .background(PlannerTheme.amber, in: Capsule())
                         Text(TripPlanText.get("open", language))
-                            .font(.system(size: 16, weight: .heavy))
-                            .lineLimit(1)
-                            .minimumScaleFactor(0.5)
-                            .allowsTightening(true)
-                        Text(TripPlanText.get("tagline", language))
-                            .font(.caption2.bold())
-                            .foregroundStyle(Color.white.opacity(0.80))
-                            .padding(.horizontal, 9).padding(.vertical, 4)
-                            .background(Color(red: 0.10, green: 0.22, blue: 0.26), in: RoundedRectangle(cornerRadius: 6))
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right").font(.headline.bold())
+                            .font(.system(size: 23, weight: .heavy))
+                            .foregroundStyle(.white)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text(TripPlanText.get("entryNote", language))
+                            .font(.subheadline.bold())
+                            .foregroundStyle(Color.white.opacity(0.92))
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
-                .foregroundStyle(.white)
-                .padding(.horizontal, 14).padding(.vertical, 12)
-                .frame(maxWidth: .infinity, minHeight: 56, alignment: .leading)
-                .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
-                .overlay(RoundedRectangle(cornerRadius: 18).stroke(PlannerTheme.cyan.opacity(0.45), lineWidth: 1.3))
+                HStack(spacing: 8) {
+                    ForEach(["fushimi", "chureito", "aoiike"], id: \.self) { id in
+                        if let spot = TripCatalog.spots.first(where: { $0.id == id }) {
+                            TripSpotPhoto(place: spot, language: language, height: 74)
+                                .clipShape(RoundedRectangle(cornerRadius: 12))
+                                .overlay(RoundedRectangle(cornerRadius: 12).stroke(Color.white.opacity(0.55), lineWidth: 1))
+                        }
+                    }
+                }
+                HStack(spacing: 8) {
+                    Text(TripPlanText.get("start", language))
+                        .font(.headline.weight(.heavy))
+                    Image(systemName: "arrow.right.circle.fill")
+                        .font(.title2)
+                }
+                .foregroundStyle(Color(red: 0.03, green: 0.20, blue: 0.36))
+                .frame(maxWidth: .infinity, minHeight: 54)
+                .background(Color.white, in: RoundedRectangle(cornerRadius: 16))
             }
-            Text(TripPlanText.get("entryNote", language))
-                .font(.subheadline)
-                .foregroundStyle(Color(red: 0.84, green: 0.88, blue: 0.90))
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(13)
-                .background(Color(red: 0.11, green: 0.13, blue: 0.14), in: RoundedRectangle(cornerRadius: 12))
+            .padding(18)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                LinearGradient(
+                    colors: [
+                        Color(red: 0.02, green: 0.55, blue: 0.80),
+                        Color(red: 0.10, green: 0.32, blue: 0.78),
+                        Color(red: 0.42, green: 0.22, blue: 0.80)
+                    ],
+                    startPoint: .topLeading,
+                    endPoint: .bottomTrailing
+                ),
+                in: RoundedRectangle(cornerRadius: 24)
+            )
+            .overlay(RoundedRectangle(cornerRadius: 24).stroke(Color.white.opacity(0.75), lineWidth: 2))
+            .shadow(color: PlannerTheme.cyan.opacity(0.55), radius: 16, y: 6)
+            .contentShape(RoundedRectangle(cornerRadius: 24))
         }
-        .padding(.vertical, 3)
+        .buttonStyle(.plain)
+        .accessibilityLabel(TripPlanText.get("open", language))
     }
 
     private var featuredHomeEntry: some View {
@@ -9075,6 +9108,7 @@ private enum TripPlanText {
     private static let strings: [String: [String]] = [
         "open": ["日本旅行プランを自動作成", "일본 여행 일정 자동 만들기", "自动生成日本旅行计划", "Auto-plan my Japan trip", "วางแผนเที่ยวญี่ปุ่นอัตโนมัติ"],
         "tagline": ["行きたい観光地から", "가고 싶은 관광지로", "从想去的景点出发", "From the sights you want", "จากที่เที่ยวที่อยากไป"],
+        "start": ["タップしてはじめる", "탭하여 시작", "点按开始", "Tap to start", "แตะเพื่อเริ่ม"],
         "entryNote": ["行きたい観光地を入れるだけで、場所を調べて回る順番と毎日の予定を作ります。写真で全国約100か所から選ぶこともできます。", "가고 싶은 관광지만 넣으면 위치를 찾아 방문 순서와 날짜별 일정을 만듭니다. 사진으로 전국 약 100곳에서 고를 수도 있습니다.", "只需输入想去的景点，就会查找位置并生成游览顺序和每日行程。也可从全国约100处景点照片中选择。", "Name the sights you want to see and we'll find them, then plan the order and each day. Or browse about 100 popular spots with photos.", "ใส่ที่เที่ยวที่อยากไป แล้วเราจะหาตำแหน่งและจัดลำดับกับแผนแต่ละวันให้ หรือเลือกจากภาพสถานที่ยอดนิยมราว 100 แห่ง"],
         "intro": ["① 空港 ② 日数 ③ 行きたい観光地 を入れて「日程を作る」を押してください。", "① 공항 ② 일수 ③ 가고 싶은 관광지를 넣고 '일정 만들기'를 누르세요.", "请输入①机场 ②天数 ③想去的景点，然后点“生成行程”。", "Fill in ① airports ② trip length ③ sights, then tap “Create itinerary”.", "กรอก ① สนามบิน ② จำนวนวัน ③ ที่เที่ยว แล้วแตะ “สร้างแผนการเดินทาง”"],
         "arrival": ["① 到着する空港", "① 도착 공항", "① 到达机场", "① Arrival airport", "① สนามบินที่มาถึง"],
