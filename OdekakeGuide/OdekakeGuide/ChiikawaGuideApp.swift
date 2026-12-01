@@ -8905,11 +8905,13 @@ private enum TripPlanEngine {
             var continued = false
             while remaining > 0.01 {
                 let room = capacity - used
-                if used > 0 && (room < 0.06 || (remaining <= 1.0 && remaining > room + 0.05)) {
+                // Up to about 50 minutes over the day's pace is accepted rather
+                // than cutting a visit in two; longer visits start the next day.
+                if used > 0 && (room < 0.06 || (remaining <= 1.0 && remaining > room + 0.1)) {
                     startNewDay()
                     continue
                 }
-                let take = used == 0 ? min(remaining, 1.0) : min(remaining, room)
+                let take = used == 0 ? min(remaining, 1.0) : (remaining <= room + 0.1 ? remaining : room)
                 days[days.count - 1].append(.visit(place, continued: continued))
                 continued = true
                 used += take
