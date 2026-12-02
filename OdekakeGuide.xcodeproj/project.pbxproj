@@ -127,6 +127,7 @@
     INFOPLIST_KEY_UILaunchScreen_Generation = YES;
     INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
     INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+    INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "現在地の近くにある観光地・イベント・レストランを探すために位置情報を使います。";
     IPHONEOS_DEPLOYMENT_TARGET = 16.0;
     MARKETING_VERSION = 0.1.0;
     PRODUCT_BUNDLE_IDENTIFIER = com.shu39a.odekakeguide;
@@ -149,6 +150,7 @@
     INFOPLIST_KEY_UILaunchScreen_Generation = YES;
     INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES;
     INFOPLIST_KEY_UIApplicationSupportsIndirectInputEvents = YES;
+    INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "現在地の近くにある観光地・イベント・レストランを探すために位置情報を使います。";
     IPHONEOS_DEPLOYMENT_TARGET = 16.0;
     MARKETING_VERSION = 0.1.0;
     PRODUCT_BUNDLE_IDENTIFIER = com.shu39a.odekakeguide;
