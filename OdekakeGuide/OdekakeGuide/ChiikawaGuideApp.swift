@@ -3961,21 +3961,21 @@ private struct PlannerView: View {
     private var originalCourseEntry: some View {
         VStack(alignment: .leading, spacing: 9) {
             NavigationLink {
-                OriginalCourseView(language: language)
+                LocalExploreView(language: language)
             } label: {
                 HStack(spacing: 13) {
-                    Image(systemName: "mappin.and.ellipse")
+                    Image(systemName: "location.magnifyingglass")
                         .font(.system(size: 22, weight: .bold))
                         .frame(width: 44, height: 44)
                         .background(PlannerTheme.amber.opacity(0.18), in: Circle())
                         .overlay(Circle().stroke(.white.opacity(0.65), lineWidth: 1.5))
                     VStack(alignment: .leading, spacing: 5) {
-                        Text(OriginalCourseText.get("open", language))
+                        Text(LocalExploreText.get("open", language))
                             .font(.system(size: 16, weight: .heavy))
                             .lineLimit(1)
                             .minimumScaleFactor(0.5)
                             .allowsTightening(true)
-                        Text(OriginalCourseText.get("tagline", language))
+                        Text(LocalExploreText.get("tagline", language))
                             .font(.caption2.bold())
                             .foregroundStyle(Color.white.opacity(0.80))
                             .padding(.horizontal, 9).padding(.vertical, 4)
@@ -3989,7 +3989,7 @@ private struct PlannerView: View {
                 .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
                 .overlay(RoundedRectangle(cornerRadius: 18).stroke(PlannerTheme.amber.opacity(0.45), lineWidth: 1.3))
             }
-            Text(OriginalCourseText.get("entryNote", language))
+            Text(LocalExploreText.get("entryNote", language))
                 .font(.subheadline)
                 .foregroundStyle(Color(red: 0.84, green: 0.88, blue: 0.90))
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -9822,5 +9822,508 @@ private struct MultiDayTripPlannerView: View {
         case .local: return t("modeLocal")
         case .short: return t("modeShort")
         }
+    }
+}
+
+// LOCAL_EXPLORE_20261202: the home entry that used to duplicate "create my own
+// itinerary" now finds sights, events and Japanese food around the traveller.
+private enum LocalExploreText {
+    private static let strings: [String: [String]] = [
+        "open": ["近くの観光・グルメを探す", "근처 관광·맛집 찾기", "查找附近景点与美食", "Explore sights & food nearby", "ค้นหาที่เที่ยวและร้านอาหารใกล้ๆ"],
+        "tagline": ["現在地から自動で検索", "현재 위치에서 자동 검색", "根据当前位置自动搜索", "Auto search from where you are", "ค้นหาอัตโนมัติจากตำแหน่งของคุณ"],
+        "entryNote": ["今いる場所の近くにある観光地・イベントや、ラーメン・寿司など日本ならではの人気グルメを探せます。", "지금 있는 곳 근처의 관광지·이벤트와 라멘·초밥 등 일본다운 인기 맛집을 찾을 수 있습니다.", "查找当前位置附近的景点、活动，以及拉面、寿司等日本特色人气美食。", "Find sights and events near you, plus popular Japanese food such as ramen and sushi.", "ค้นหาที่เที่ยว อีเวนต์ และอาหารญี่ปุ่นยอดนิยม เช่น ราเมงและซูชิ ใกล้ตัวคุณ"],
+        "title": ["近くを探す", "근처 찾기", "附近探索", "Nearby", "ใกล้ฉัน"],
+        "sights": ["観光・イベント", "관광·이벤트", "景点·活动", "Sights & events", "ที่เที่ยว·อีเวนต์"],
+        "food": ["グルメ", "맛집", "美食", "Food", "อาหาร"],
+        "locating": ["現在地を取得中…", "현재 위치 확인 중…", "正在获取当前位置…", "Finding your location…", "กำลังหาตำแหน่ง…"],
+        "denied": ["位置情報が許可されていません。設定で許可するか、下に地名・駅名を入力してください。", "위치 정보가 허용되지 않았습니다. 설정에서 허용하거나 아래에 지명·역 이름을 입력하세요.", "未允许定位。请在设置中允许，或在下方输入地名或车站。", "Location access is off. Allow it in Settings or enter a place below.", "ยังไม่ได้อนุญาตตำแหน่ง อนุญาตในการตั้งค่า หรือพิมพ์ชื่อสถานที่ด้านล่าง"],
+        "failed": ["現在地を取得できませんでした。もう一度試すか、地名・駅名を入力してください。", "현재 위치를 가져오지 못했습니다. 다시 시도하거나 지명을 입력하세요.", "无法获取当前位置。请重试或输入地名。", "Couldn't get your location. Try again or enter a place.", "ไม่สามารถหาตำแหน่งได้ ลองอีกครั้งหรือพิมพ์ชื่อสถานที่"],
+        "settings": ["設定を開く", "설정 열기", "打开设置", "Open Settings", "เปิดการตั้งค่า"],
+        "retry": ["もう一度取得", "다시 시도", "重试", "Try again", "ลองอีกครั้ง"],
+        "manual": ["地名・駅名で探す（例：京都駅）", "지명·역 이름으로 찾기 (예: 교토역)", "按地名或车站搜索（例：京都站）", "Search by place or station (e.g. Kyoto Station)", "ค้นหาด้วยชื่อสถานที่หรือสถานี"],
+        "go": ["検索", "검색", "搜索", "Search", "ค้นหา"],
+        "useHere": ["現在地に戻す", "현재 위치로", "使用当前位置", "Use my location", "ใช้ตำแหน่งปัจจุบัน"],
+        "near": ["%@ 周辺", "%@ 주변", "%@ 附近", "Around %@", "รอบ ๆ %@"],
+        "currentPlace": ["現在地", "현재 위치", "当前位置", "your location", "ตำแหน่งของคุณ"],
+        "notFound": ["その場所が見つかりませんでした。", "장소를 찾지 못했습니다.", "未找到该地点。", "That place wasn't found.", "ไม่พบสถานที่นั้น"],
+        "searching": ["近くを検索中…", "근처 검색 중…", "正在搜索附近…", "Searching nearby…", "กำลังค้นหาใกล้ๆ…"],
+        "empty": ["見つかりませんでした。範囲を広げるか、別のジャンルを選んでください。", "찾지 못했습니다. 범위를 넓히거나 다른 장르를 선택하세요.", "未找到。请扩大范围或选择其他类别。", "Nothing found. Widen the range or pick another category.", "ไม่พบ ลองขยายระยะหรือเลือกหมวดอื่น"],
+        "events": ["今日・今週のイベントを調べる", "오늘·이번 주 이벤트 검색", "查询今天·本周活动", "Events today & this week", "อีเวนต์วันนี้และสัปดาห์นี้"],
+        "festivals": ["祭り・ライトアップ・季節の催し", "축제·라이트업·계절 행사", "祭典·灯光秀·季节活动", "Festivals, illuminations & seasonal events", "เทศกาล ไลต์อัป และงานตามฤดูกาล"],
+        "eventsNote": ["イベントは日によって変わるため、この地域の最新情報をWeb検索で開きます。", "이벤트는 날마다 바뀌므로 이 지역의 최신 정보를 웹 검색으로 엽니다.", "活动每天不同，将通过网页搜索打开该地区的最新信息。", "Events change daily, so this opens a live web search for this area.", "อีเวนต์เปลี่ยนทุกวัน จึงเปิดการค้นหาเว็บล่าสุดของพื้นที่นี้"],
+        "route": ["経路", "경로", "路线", "Directions", "เส้นทาง"],
+        "reviews": ["口コミ・写真", "리뷰·사진", "评价·照片", "Reviews & photos", "รีวิว·รูปภาพ"],
+        "walk": ["徒歩約%d分", "도보 약 %d분", "步行约%d分钟", "about %d min walk", "เดินประมาณ %d นาที"],
+        "meters": ["約%d m", "약 %d m", "约%d米", "about %d m", "ประมาณ %d ม."],
+        "km": ["約%.1f km", "약 %.1f km", "约%.1f公里", "about %.1f km", "ประมาณ %.1f กม."],
+        "foodNote": ["評価・営業時間・メニューは「口コミ・写真」で確認できます。人気店は行列や定休日に注意してください。", "평점·영업시간·메뉴는 '리뷰·사진'에서 확인하세요. 인기 가게는 대기줄과 휴무일에 주의하세요.", "评分、营业时间和菜单可在“评价·照片”中查看。人气店请注意排队和休息日。", "Check ratings, hours and menus under Reviews & photos. Popular places may have queues or closing days.", "ดูคะแนน เวลาเปิด และเมนูได้ที่ รีวิว·รูปภาพ ร้านดังอาจต้องต่อคิวหรือมีวันหยุด"],
+        "source": ["検索結果は地図サービスの情報です。営業時間・開催状況は出発前に確認してください。", "검색 결과는 지도 서비스 정보입니다. 영업시간·개최 여부는 출발 전에 확인하세요.", "结果来自地图服务。出发前请确认营业时间与活动状况。", "Results come from map services. Check opening hours and event status before you go.", "ผลลัพธ์มาจากบริการแผนที่ ตรวจสอบเวลาเปิดและสถานะงานก่อนออกเดินทาง"],
+    ]
+    static func get(_ key: String, _ language: GuideLanguage) -> String { strings[key]?[language.index] ?? key }
+}
+
+private struct LocalExploreGenre: Identifiable {
+    let id: String
+    let labels: [String]
+    let symbol: String
+    let googleQueries: [String]
+    let appleQueries: [String]
+    let categories: [MKPointOfInterestCategory]
+    let rankFirst: Bool
+    func label(_ language: GuideLanguage) -> String { labels[language.index] }
+
+    static let sights: [LocalExploreGenre] = [
+        LocalExploreGenre(id: "top", labels: ["おすすめ観光", "추천 관광", "推荐景点", "Top sights", "ที่เที่ยวแนะนำ"], symbol: "star.fill",
+            googleQueries: ["観光名所", "人気 観光スポット"], appleQueries: ["観光地", "名所"],
+            categories: [.museum, .park, .amusementPark, .aquarium, .zoo, .nationalPark], rankFirst: true),
+        LocalExploreGenre(id: "shrine", labels: ["神社・お寺", "신사·절", "神社·寺庙", "Shrines & temples", "ศาลเจ้าและวัด"], symbol: "building.columns.fill",
+            googleQueries: ["神社", "寺"], appleQueries: ["神社", "寺"], categories: [], rankFirst: false),
+        LocalExploreGenre(id: "event", labels: ["イベント・祭り", "이벤트·축제", "活动·祭典", "Events & festivals", "อีเวนต์และเทศกาล"], symbol: "party.popper.fill",
+            googleQueries: ["イベント会場", "祭り", "ライトアップ"], appleQueries: ["イベント", "ホール"],
+            categories: [.stadium, .theater], rankFirst: true),
+        LocalExploreGenre(id: "museum", labels: ["博物館・美術館", "박물관·미술관", "博物馆·美术馆", "Museums", "พิพิธภัณฑ์"], symbol: "photo.artframe",
+            googleQueries: ["博物館", "美術館"], appleQueries: ["博物館", "美術館"], categories: [.museum], rankFirst: false),
+        LocalExploreGenre(id: "view", labels: ["公園・絶景・庭園", "공원·절경·정원", "公园·美景·庭园", "Parks, views & gardens", "สวนและจุดชมวิว"], symbol: "leaf.fill",
+            googleQueries: ["庭園", "展望台", "公園"], appleQueries: ["庭園", "展望台"], categories: [.park, .nationalPark, .beach], rankFirst: false),
+        LocalExploreGenre(id: "fun", labels: ["体験・遊び", "체험·놀거리", "体验·游玩", "Activities & fun", "กิจกรรม"], symbol: "figure.walk",
+            googleQueries: ["体験 観光", "水族館", "遊園地"], appleQueries: ["体験"], categories: [.amusementPark, .aquarium, .zoo], rankFirst: false),
+        LocalExploreGenre(id: "onsen", labels: ["温泉・銭湯", "온천·대중목욕탕", "温泉·钱汤", "Hot springs & baths", "ออนเซ็น"], symbol: "drop.fill",
+            googleQueries: ["温泉", "銭湯"], appleQueries: ["温泉", "銭湯"], categories: [], rankFirst: false),
+    ]
+
+    static let food: [LocalExploreGenre] = [
+        LocalExploreGenre(id: "famous", labels: ["有名店・人気店", "유명·인기 맛집", "名店·人气店", "Famous & popular", "ร้านดัง"], symbol: "star.fill",
+            googleQueries: ["人気 和食 レストラン", "有名 老舗 グルメ"], appleQueries: ["和食"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "ramen", labels: ["ラーメン", "라멘", "拉面", "Ramen", "ราเมง"], symbol: "flame.fill",
+            googleQueries: ["人気 ラーメン", "ラーメン"], appleQueries: ["ラーメン"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "sushi", labels: ["寿司", "초밥", "寿司", "Sushi", "ซูชิ"], symbol: "fish.fill",
+            googleQueries: ["人気 寿司", "回転寿司"], appleQueries: ["寿司"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "tempura", labels: ["天ぷら・とんかつ", "덴푸라·돈카츠", "天妇罗·炸猪排", "Tempura & tonkatsu", "เทมปุระ·ทงคัตสึ"], symbol: "fork.knife",
+            googleQueries: ["天ぷら", "とんかつ"], appleQueries: ["天ぷら", "とんかつ"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "noodle", labels: ["うどん・そば", "우동·소바", "乌冬·荞麦面", "Udon & soba", "อุด้ง·โซบะ"], symbol: "takeoutbag.and.cup.and.straw.fill",
+            googleQueries: ["うどん", "そば"], appleQueries: ["うどん", "そば"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "wagyu", labels: ["焼肉・和牛", "야키니쿠·와규", "烤肉·和牛", "Yakiniku & wagyu", "ยากินิกุ·วากิว"], symbol: "flame",
+            googleQueries: ["和牛", "焼肉"], appleQueries: ["焼肉"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "okonomi", labels: ["お好み焼き・たこ焼き", "오코노미야키·타코야키", "大阪烧·章鱼烧", "Okonomiyaki & takoyaki", "โอโคโนมิยากิ·ทาโกะยากิ"], symbol: "circle.grid.2x2.fill",
+            googleQueries: ["お好み焼き", "たこ焼き"], appleQueries: ["お好み焼き", "たこ焼き"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "local", labels: ["郷土料理・ご当地", "향토 요리", "当地特色菜", "Local specialties", "อาหารท้องถิ่น"], symbol: "map.fill",
+            googleQueries: ["郷土料理", "ご当地グルメ"], appleQueries: ["郷土料理"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "izakaya", labels: ["居酒屋", "이자카야", "居酒屋", "Izakaya", "อิซากายะ"], symbol: "wineglass.fill",
+            googleQueries: ["人気 居酒屋"], appleQueries: ["居酒屋"], categories: [], rankFirst: true),
+        LocalExploreGenre(id: "sweets", labels: ["甘味・和菓子", "디저트·화과자", "甜品·和果子", "Japanese sweets", "ขนมญี่ปุ่น"], symbol: "birthday.cake.fill",
+            googleQueries: ["甘味処", "和菓子"], appleQueries: ["甘味処", "和菓子"], categories: [], rankFirst: true),
+    ]
+}
+
+private struct LocalExploreSpot: Identifiable, Sendable {
+    let id: String
+    let name: String
+    let address: String
+    let latitude: Double
+    let longitude: Double
+    let placeId: String?
+    let distance: Double
+    let rank: Int
+}
+
+private enum LocalExploreSearch {
+    static func run(_ genre: LocalExploreGenre, center: CLLocationCoordinate2D, radius: Double) async -> [LocalExploreSpot] {
+        let googleQueries = genre.googleQueries
+        let appleQueries = genre.appleQueries
+        let categories = genre.categories
+        let lat = center.latitude, lng = center.longitude
+        let found: [LocalExploreSpot] = await withTaskGroup(of: [LocalExploreSpot].self) { group in
+            for (index, query) in googleQueries.enumerated() {
+                group.addTask { await LocalExploreSearch.google(query, lat: lat, lng: lng, radius: radius, rankBase: index * 50) }
+            }
+            for (index, query) in appleQueries.enumerated() {
+                group.addTask { await LocalExploreSearch.apple(query, lat: lat, lng: lng, radius: radius, rankBase: 1000 + index * 50) }
+            }
+            if !categories.isEmpty {
+                group.addTask { await LocalExploreSearch.pointsOfInterest(categories, lat: lat, lng: lng, radius: radius) }
+            }
+            var all: [LocalExploreSpot] = []
+            for await batch in group { all += batch }
+            return all
+        }
+        var unique: [LocalExploreSpot] = []
+        for spot in found.sorted(by: { $0.rank < $1.rank }) where spot.distance <= radius * 1.3 {
+            let key = normalized(spot.name)
+            let duplicate = unique.contains { other in
+                normalized(other.name) == key ||
+                (distance(other.latitude, other.longitude, spot.latitude, spot.longitude) < 40 &&
+                 (normalized(other.name).contains(key) || key.contains(normalized(other.name))))
+            }
+            if !duplicate && !key.isEmpty { unique.append(spot) }
+        }
+        if !genre.rankFirst { unique.sort { $0.distance < $1.distance } }
+        return Array(unique.prefix(30))
+    }
+
+    private static func normalized(_ name: String) -> String {
+        name.lowercased().replacingOccurrences(of: " ", with: "").replacingOccurrences(of: "　", with: "")
+    }
+
+    static func distance(_ aLat: Double, _ aLng: Double, _ bLat: Double, _ bLng: Double) -> Double {
+        CLLocation(latitude: aLat, longitude: aLng).distance(from: CLLocation(latitude: bLat, longitude: bLng))
+    }
+
+    private static func google(_ query: String, lat: Double, lng: Double, radius: Double, rankBase: Int) async -> [LocalExploreSpot] {
+        let center = CLLocationCoordinate2D(latitude: lat, longitude: lng)
+        let places = await GooglePlacesGateway.shared.search(query, near: RoutePoint(center), radius: Int(radius))
+        return places.enumerated().compactMap { index, place -> LocalExploreSpot? in
+            guard CLLocationCoordinate2DIsValid(place.coordinate), !place.name.isEmpty else { return nil }
+            return LocalExploreSpot(id: "g-" + place.id + "-" + place.name, name: place.name, address: place.address,
+                latitude: place.lat, longitude: place.lng, placeId: place.id.isEmpty ? nil : place.id,
+                distance: distance(lat, lng, place.lat, place.lng), rank: rankBase + index)
+        }
+    }
+
+    private static func apple(_ query: String, lat: Double, lng: Double, radius: Double, rankBase: Int) async -> [LocalExploreSpot] {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        request.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: lat, longitude: lng),
+                                            latitudinalMeters: radius * 2, longitudinalMeters: radius * 2)
+        request.resultTypes = .pointOfInterest
+        guard let response = try? await MKLocalSearch(request: request).start() else { return [] }
+        return convert(response.mapItems, lat: lat, lng: lng, rankBase: rankBase)
+    }
+
+    private static func pointsOfInterest(_ categories: [MKPointOfInterestCategory], lat: Double, lng: Double, radius: Double) async -> [LocalExploreSpot] {
+        let request = MKLocalPointsOfInterestRequest(center: CLLocationCoordinate2D(latitude: lat, longitude: lng),
+                                                     radius: min(radius, 20000))
+        request.pointOfInterestFilter = MKPointOfInterestFilter(including: categories)
+        guard let response = try? await MKLocalSearch(request: request).start() else { return [] }
+        return convert(response.mapItems, lat: lat, lng: lng, rankBase: 2000)
+    }
+
+    private static func convert(_ items: [MKMapItem], lat: Double, lng: Double, rankBase: Int) -> [LocalExploreSpot] {
+        items.enumerated().compactMap { index, item -> LocalExploreSpot? in
+            let point = item.placemark.coordinate
+            guard CLLocationCoordinate2DIsValid(point), let name = item.name, !name.isEmpty else { return nil }
+            return LocalExploreSpot(id: "a-\(point.latitude)-\(point.longitude)-\(name)", name: name,
+                address: item.placemark.title ?? "", latitude: point.latitude, longitude: point.longitude,
+                placeId: nil, distance: distance(lat, lng, point.latitude, point.longitude), rank: rankBase + index)
+        }
+    }
+}
+
+private final class LocalExploreLocator: NSObject, ObservableObject, CLLocationManagerDelegate {
+    @Published var coordinate: CLLocationCoordinate2D?
+    @Published var status: CLAuthorizationStatus = .notDetermined
+    @Published var placeName = ""
+    @Published var failed = false
+    private let manager = CLLocationManager()
+    private let geocoder = CLGeocoder()
+
+    override init() {
+        super.init()
+        manager.delegate = self
+        manager.desiredAccuracy = kCLLocationAccuracyHundredMeters
+        status = manager.authorizationStatus
+    }
+
+    var denied: Bool { status == .denied || status == .restricted }
+
+    func start() {
+        failed = false
+        switch manager.authorizationStatus {
+        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse, .authorizedAlways: manager.requestLocation()
+        default: break
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        let current = manager.authorizationStatus
+        DispatchQueue.main.async {
+            self.status = current
+            if current == .authorizedWhenInUse || current == .authorizedAlways { manager.requestLocation() }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
+        guard let location = locations.last else { return }
+        DispatchQueue.main.async {
+            self.coordinate = location.coordinate
+            self.failed = false
+            self.geocoder.reverseGeocodeLocation(location, preferredLocale: Locale(identifier: "ja_JP")) { marks, _ in
+                guard let mark = marks?.first else { return }
+                let parts = [mark.locality, mark.subLocality].compactMap { $0 }.filter { !$0.isEmpty }
+                DispatchQueue.main.async {
+                    self.placeName = parts.isEmpty ? (mark.administrativeArea ?? "") : parts.joined(separator: " ")
+                }
+            }
+        }
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        DispatchQueue.main.async {
+            if self.coordinate == nil { self.failed = true }
+        }
+    }
+}
+
+private struct LocalExploreView: View {
+    let language: GuideLanguage
+    @StateObject private var locator = LocalExploreLocator()
+    @Environment(\.openURL) private var openURL
+    @State private var tab = "sights"
+    @State private var genreID = "top"
+    @State private var radius: Double = 3000
+    @State private var manualText = ""
+    @State private var manualCenter: CLLocationCoordinate2D?
+    @State private var manualName = ""
+    @State private var manualMissing = false
+    @State private var spots: [LocalExploreSpot] = []
+    @State private var loading = false
+    @State private var searched = false
+
+    private func t(_ key: String) -> String { LocalExploreText.get(key, language) }
+    private var center: CLLocationCoordinate2D? { manualCenter ?? locator.coordinate }
+    private var genres: [LocalExploreGenre] { tab == "food" ? LocalExploreGenre.food : LocalExploreGenre.sights }
+    private var genre: LocalExploreGenre { genres.first(where: { $0.id == genreID }) ?? genres[0] }
+    private var accent: Color { tab == "food" ? PlannerTheme.coral : PlannerTheme.cyan }
+    private var areaName: String { manualCenter != nil ? manualName : locator.placeName }
+    private var searchKey: String {
+        guard let point = center else { return "none" }
+        return "\(tab)|\(genre.id)|\(Int(radius))|" + String(format: "%.3f,%.3f", point.latitude, point.longitude)
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 14) {
+                locationCard
+                Picker("", selection: $tab) {
+                    Text(t("sights")).tag("sights")
+                    Text(t("food")).tag("food")
+                }.pickerStyle(.segmented)
+                genreChips
+                Picker("", selection: $radius) {
+                    Text("1 km").tag(1000.0)
+                    Text("3 km").tag(3000.0)
+                    Text("10 km").tag(10000.0)
+                }.pickerStyle(.segmented)
+                if tab == "sights" { eventsCard }
+                if tab == "food" {
+                    Text(t("foodNote")).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                results
+                Text(t("source")).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(14)
+        }
+        .background(PlannerTheme.background)
+        .navigationTitle(t("title"))
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { if locator.coordinate == nil { locator.start() } }
+        .onChange(of: tab) { _ in genreID = genres[0].id }
+        .task(id: searchKey) { await search() }
+    }
+
+    private var locationCard: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                Image(systemName: manualCenter == nil ? "location.fill" : "mappin.circle.fill")
+                    .font(.title3).foregroundStyle(accent)
+                if center != nil {
+                    Text(String(format: t("near"), areaName.isEmpty ? t("currentPlace") : areaName))
+                        .font(.headline).lineLimit(2)
+                } else if locator.denied {
+                    Text(t("denied")).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                } else if locator.failed {
+                    Text(t("failed")).font(.subheadline).fixedSize(horizontal: false, vertical: true)
+                } else {
+                    ProgressView()
+                    Text(t("locating")).font(.subheadline)
+                }
+                Spacer(minLength: 0)
+            }
+            if locator.denied && manualCenter == nil {
+                Button(t("settings")) {
+                    if let url = URL(string: UIApplication.openSettingsURLString) { openURL(url) }
+                }.font(.subheadline.bold())
+            } else if locator.failed && center == nil {
+                Button(t("retry")) { locator.start() }.font(.subheadline.bold())
+            }
+            HStack(spacing: 8) {
+                TextField(t("manual"), text: $manualText)
+                    .textFieldStyle(.roundedBorder)
+                    .submitLabel(.search)
+                    .onSubmit { Task { await lookupManual() } }
+                Button(t("go")) { Task { await lookupManual() } }
+                    .font(.subheadline.bold())
+                    .disabled(manualText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if manualMissing {
+                Text(t("notFound")).font(.caption).foregroundStyle(PlannerTheme.coral)
+            }
+            if manualCenter != nil {
+                Button {
+                    manualCenter = nil; manualName = ""; manualText = ""
+                    locator.start()
+                } label: {
+                    Label(t("useHere"), systemImage: "location").font(.subheadline.bold())
+                }
+            }
+        }
+        .padding(14)
+        .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+    }
+
+    private var genreChips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(genres) { item in
+                    Button { genreID = item.id } label: {
+                        Label(item.label(language), systemImage: item.symbol)
+                            .font(.subheadline.bold())
+                            .lineLimit(1)
+                            .padding(.horizontal, 12).padding(.vertical, 9)
+                            .foregroundStyle(item.id == genre.id ? Color.black : Color.white)
+                            .background(item.id == genre.id ? accent : PlannerTheme.raised, in: Capsule())
+                    }.buttonStyle(.plain)
+                }
+            }
+        }
+    }
+
+    private var eventsCard: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            Text(t("eventsNote")).font(.footnote).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            eventButton(t("events"), symbol: "calendar",
+                        query: language == .ja ? "\(areaName) イベント 今日 今週" : "\(areaName) Japan events this week")
+            eventButton(t("festivals"), symbol: "sparkles",
+                        query: language == .ja ? "\(areaName) 祭り ライトアップ 開催中" : "\(areaName) Japan festival illumination now")
+        }
+        .padding(14)
+        .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
+        .overlay(RoundedRectangle(cornerRadius: 18).stroke(PlannerTheme.amber.opacity(0.45), lineWidth: 1))
+    }
+
+    private func eventButton(_ title: String, symbol: String, query: String) -> some View {
+        Button {
+            var components = URLComponents(string: "https://www.google.com/search")!
+            components.queryItems = [URLQueryItem(name: "q", value: query.trimmingCharacters(in: .whitespaces))]
+            if let url = components.url { openURL(url) }
+        } label: {
+            HStack {
+                Image(systemName: symbol).foregroundStyle(PlannerTheme.amber)
+                Text(title).font(.subheadline.bold()).multilineTextAlignment(.leading)
+                Spacer()
+                Image(systemName: "arrow.up.right.square")
+            }
+            .foregroundStyle(.white)
+            .padding(12)
+            .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+        }.buttonStyle(.plain)
+    }
+
+    @ViewBuilder private var results: some View {
+        if center == nil {
+            EmptyView()
+        } else if loading && spots.isEmpty {
+            HStack(spacing: 10) { ProgressView(); Text(t("searching")).font(.subheadline) }
+                .frame(maxWidth: .infinity, alignment: .center).padding(.vertical, 24)
+        } else if spots.isEmpty && searched {
+            Text(t("empty")).font(.subheadline).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true).padding(.vertical, 12)
+        } else {
+            if loading { ProgressView().frame(maxWidth: .infinity) }
+            ForEach(spots) { spot in spotRow(spot) }
+        }
+    }
+
+    private func spotRow(_ spot: LocalExploreSpot) -> some View {
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(alignment: .top, spacing: 12) {
+                Image(systemName: genre.symbol)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(accent)
+                    .frame(width: 38, height: 38)
+                    .background(accent.opacity(0.16), in: Circle())
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(spot.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    if !spot.address.isEmpty {
+                        Text(spot.address).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    }
+                    Text(distanceText(spot.distance)).font(.caption.bold()).foregroundStyle(PlannerTheme.amber)
+                }
+                Spacer(minLength: 0)
+            }
+            HStack(spacing: 8) {
+                rowButton(t("route"), symbol: "figure.walk") { openRoute(spot) }
+                rowButton(t("reviews"), symbol: "star.bubble") { openReviews(spot) }
+            }
+        }
+        .padding(13)
+        .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func rowButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            Label(title, systemImage: symbol)
+                .font(.subheadline.bold())
+                .lineLimit(1).minimumScaleFactor(0.7)
+                .frame(maxWidth: .infinity, minHeight: 40)
+                .foregroundStyle(.white)
+                .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+        }.buttonStyle(.plain)
+    }
+
+    private func distanceText(_ metres: Double) -> String {
+        let place = metres < 1000
+            ? String(format: t("meters"), Int((metres / 10).rounded() * 10))
+            : String(format: t("km"), metres / 1000)
+        let minutes = max(1, Int(ceil(metres * 1.25 / 80)))
+        return minutes <= 60 ? place + " · " + String(format: t("walk"), minutes) : place
+    }
+
+    private func openRoute(_ spot: LocalExploreSpot) {
+        var components = URLComponents(string: "https://www.google.com/maps/dir/")!
+        var items = [URLQueryItem(name: "api", value: "1"),
+                     URLQueryItem(name: "destination", value: "\(spot.latitude),\(spot.longitude)"),
+                     URLQueryItem(name: "travelmode", value: spot.distance <= 2500 ? "walking" : "transit")]
+        if let id = spot.placeId { items.append(URLQueryItem(name: "destination_place_id", value: id)) }
+        components.queryItems = items
+        if let url = components.url { openURL(url) }
+    }
+
+    private func openReviews(_ spot: LocalExploreSpot) {
+        var components = URLComponents(string: "https://www.google.com/maps/search/")!
+        var items = [URLQueryItem(name: "api", value: "1"),
+                     URLQueryItem(name: "query", value: spot.name + " " + spot.address)]
+        if let id = spot.placeId { items.append(URLQueryItem(name: "query_place_id", value: id)) }
+        components.queryItems = items
+        if let url = components.url { openURL(url) }
+    }
+
+    private func lookupManual() async {
+        let query = manualText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !query.isEmpty else { return }
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = query
+        request.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: 36.2, longitude: 138.25),
+                                            latitudinalMeters: 2_000_000, longitudinalMeters: 2_000_000)
+        if let item = try? await MKLocalSearch(request: request).start().mapItems.first {
+            manualMissing = false
+            manualName = item.name ?? query
+            manualCenter = item.placemark.coordinate
+        } else {
+            manualMissing = true
+        }
+    }
+
+    private func search() async {
+        guard let point = center else { spots = []; return }
+        loading = true
+        let found = await LocalExploreSearch.run(genre, center: point, radius: radius)
+        if Task.isCancelled { return }
+        spots = found
+        loading = false
+        searched = true
     }
 }
