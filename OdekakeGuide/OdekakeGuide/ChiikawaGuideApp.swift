@@ -813,7 +813,8 @@ private struct RoutePlaceSelection: Identifiable {
 @MainActor
 private struct RoutePlaceSelectionView: View {
     let request: RoutePlaceSelection
-    let japanese: Bool
+    let language: GuideLanguage
+    private func t(_ key: String) -> String { RoutePlaceCopy.get(key, language) }
     let onSelect: (ConfirmedRoutePlace) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -826,11 +827,10 @@ private struct RoutePlaceSelectionView: View {
         NavigationStack {
             List {
                 Section {
-                    Text(japanese ? "実際に行く場所を選ぶと、移動時間を再計算します。" :
-                         "Select the actual destination to recalculate travel times.")
-                    TextField(japanese ? "施設名・住所" : "Place or address", text: $query)
+                    Text(t("intro"))
+                    TextField(t("field"), text: $query)
                         .submitLabel(.search).onSubmit { startSearch() }
-                    Button(japanese ? "検索" : "Search") { startSearch() }
+                    Button(t("search")) { startSearch() }
                         .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     if loading { ProgressView() }
                 }
@@ -846,14 +846,13 @@ private struct RoutePlaceSelectionView: View {
                     }
                 }
                 if searched && !loading && results.isEmpty {
-                    Text(japanese ? "見つかりませんでした。施設名に市区町村や住所を加えて検索してください。" :
-                         "No places found. Add the city or street address and search again.")
+                    Text(t("empty"))
                 }
             }
-            .navigationTitle(japanese ? "場所を確定" : "Confirm place")
+            .navigationTitle(t("title"))
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button(japanese ? "閉じる" : "Close") { dismiss() }
+                    Button(PlannerInstructions.closeTitle(language)) { dismiss() }
                 }
             }
         }
@@ -1020,6 +1019,7 @@ private enum PlannerUX {
                 return VisitorActionCopy.text("map", language: language) ?? "Map"
             }
         }
+        if let native = VisitorPlannerCopy.get(key, language), key == "popularAreas" || key == "resume" { return native }
         guard let variants = words[key], variants.indices.contains(language.index) else { return key }
         return VisitorCopy.show(variants[language.index], language: language)
     }
@@ -1089,6 +1089,7 @@ private struct PlannerView: View {
     @State private var savedConfirmation = false
     @State private var swapIndex: Int?
     @State private var presentedMap: PlannerMapRequest?
+    @ObservedObject private var placeNames = WikiPlaceNames.shared
     @AppStorage("japanDay.language") private var languageCode = "ja"
     @State private var showingGuide = false
     // An existing routeID is only a stored default, never a new selection.
@@ -1139,7 +1140,9 @@ private struct PlannerView: View {
 
     private var language: GuideLanguage { GuideLanguage(rawValue: languageCode) ?? .ja }
     private func text(_ key: String) -> String {
-        VisitorCopy.show(GuideTranslations.ui[key]?[language.index] ?? key, language: language)
+        if key == "tagline", language.index == 3, language != .en,
+           let about = PlannerInstructions.sections(language).first { return about.1 }
+        return VisitorCopy.show(GuideTranslations.ui[key]?[language.index] ?? key, language: language)
     }
     private func format(_ key: String, _ arguments: CVarArg...) -> String {
         String(format: text(key), locale: language.locale, arguments: arguments)
@@ -1188,6 +1191,9 @@ private struct PlannerView: View {
         showingGuide = true
     }
     private func routeText(_ item: DayRoute, _ field: Int) -> String {
+        VisitorCopy.show(routeSourceText(item, field), language: language)
+    }
+    private func routeSourceText(_ item: DayRoute, _ field: Int) -> String {
         if let featured = FeaturedRoutes.info[item.id] { return featured.fields[language.index][field] }
         if let standard = GuideTranslations.routes[item.id]?[language.index] { return standard[field] }
         if field == 2 { return NationwideRoutes.summary[language.index] }
@@ -1195,19 +1201,24 @@ private struct PlannerView: View {
             if field == 3 { return NationwideRoutes.japaneseAreas[item.id] ?? item.area }
             return NationwideRoutes.japaneseLabels[item.id] ?? item.label
         }
+        if let native = PlaceNameBook.course(item.id, area: field == 3, language) { return native }
         return [item.label, item.title, item.description, item.area][field]
     }
     private func venueText(_ venue: Venue, _ field: Int) -> String {
+        VisitorCopy.show(venueSourceText(venue, field), language: language)
+    }
+    private func venueSourceText(_ venue: Venue, _ field: Int) -> String {
         if let names = FeaturedRoutes.names[venue.name] {
             return field == 0 ? names[language.index] : FeaturedRoutes.ui["visitNote"]![language.index]
         }
         if venue.name.hasPrefix("Lunch ") {
             return field == 0 ? journeyText("lunchSearch") : journeyText("lunchNote")
         }
-        if NationwideRoutes.japanesePlaces[venue.name] != nil {
-            return field == 0 ? (language == .ja ? NationwideRoutes.japanesePlaces[venue.name]! : venue.name) : NationwideRoutes.venueDetails[language.index]
+        if let japanese = NationwideRoutes.japanesePlaces[venue.name] {
+            return field == 0 ? PlaceNameBook.text(japanese, english: venue.name, language) : NationwideRoutes.venueDetails[language.index]
         }
-        if language == .en { return field == 0 ? venue.name : venue.detail }
+        // The table holds Japanese, Korean, Chinese and Thai rows; the fourth row is Thai.
+        if language.index == 3 { return field == 0 ? venue.name : venue.detail }
         let index = language == .th ? 3 : language.index
         return GuideTranslations.venues[venue.name]?[index][field] ?? (field == 0 ? venue.name : venue.detail)
     }
@@ -1336,7 +1347,7 @@ private struct PlannerView: View {
                             VStack(spacing: 6) {
                                 Image(systemName: "mappin.and.ellipse").font(.title2)
                                 Text(NationwideRoutes.prefectures.first(where: { $0.id == place }).map {
-                                    language == .ja ? $0.ja : $0.en
+                                    label($0.ja, $0.en)
                                 } ?? place).font(.subheadline.bold()).lineLimit(1)
                             }
                             .foregroundStyle(.white)
@@ -1397,7 +1408,7 @@ private struct PlannerView: View {
         // routeID stays stored for resumption only; no details appear until user taps a course.
     }
     private func label(_ japanese: String, _ english: String) -> String {
-        language == .ja ? japanese : english
+        PlaceNameBook.text(japanese, english: english, language)
     }
     private var selections: [String: [Int]] {
         guard let data = savedChoices.data(using: .utf8) else { return [:] }
@@ -1664,7 +1675,7 @@ private struct PlannerView: View {
         }
         .sheet(isPresented: $showingLanguageSelection) { languageSelectionSheet }
         .sheet(item: $selectingRoutePlace) { request in
-            RoutePlaceSelectionView(request: request, japanese: language == .ja) { place in
+            RoutePlaceSelectionView(request: request, language: language) { place in
                 guard request.course == route.id else { return }
                 confirmedRoutePlaces[routePlaceKey(request.query)] = place
                 resolvedPlaceCache.removeAll()
@@ -1677,6 +1688,7 @@ private struct PlannerView: View {
         .sheet(item: $instructionsLanguage) { item in
             PlannerInstructionsView(language: item)
         }
+        .task(id: languageCode) { await placeNames.loadCatalog(language) }
         .environment(\.locale, language.locale)
         .preferredColorScheme(.dark)
         .tint(journeyGold)
@@ -1794,7 +1806,7 @@ private struct PlannerView: View {
     private var chosenHotel: NearbyHotel? { availableHotels.first(where: { $0.id == hotelChoice }) }
     private var customHotel: String { storedValues(savedCustomHotels)[route.id] ?? "" }
     private var hotelName: String {
-        chosenHotel?.names[language.index] ?? (hotelChoice == "suggested" ? selectedSuggestedHotel?.name : nil) ?? (customHotel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? journeyText("enterHotel") : customHotel)
+        chosenHotel.map { VisitorCopy.show($0.names[language.index], language: language) } ?? (hotelChoice == "suggested" ? selectedSuggestedHotel?.name : nil) ?? (customHotel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? journeyText("enterHotel") : customHotel)
     }
     private var hotelQuery: String {
         if let hotel = chosenHotel { return "\(hotel.names[0]), \(hotel.addressJP), Japan" }
@@ -3429,7 +3441,7 @@ private struct PlannerView: View {
         case .ko: return "조회 중…"
         case .zh, .zht: return "查询中…"
         case .th: return "กำลังโหลด…"
-        default: return "Loading…"
+        default: return VisitorPlannerCopy.get("loading", language) ?? "Loading…"
         }
     }
     // Triggered by the SAME shared view in hotel, every sightseeing transfer,
@@ -3456,9 +3468,7 @@ private struct PlannerView: View {
             }
             Text(mapDirectionsNote).font(.caption).foregroundStyle(.secondary)
             if let origin, !origin.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                DisclosureGroup(language == .ja
-                    ? "地図の場所が違う場合はここから変更"
-                    : "Correct start or destination if needed") {
+                DisclosureGroup(RoutePlaceCopy.get("fix", language)) {
                     routePlaceControls(origin: origin, destination: destination)
                 }.font(.caption).foregroundStyle(PlannerTheme.cyan)
             }
@@ -3466,13 +3476,13 @@ private struct PlannerView: View {
     }
     private func routePlaceControls(origin: String, destination: String) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            Button(language == .ja ? "出発地を選んで確定" : "Confirm departure place") {
+            Button(RoutePlaceCopy.get("start", language)) {
                 selectRoutePlace(origin)
             }
             if let place = confirmedRoutePlaces[routePlaceKey(origin)] {
                 Text(place.name).font(.caption).foregroundStyle(.secondary)
             }
-            Button(language == .ja ? "目的地を選んで確定" : "Confirm destination") {
+            Button(RoutePlaceCopy.get("goal", language)) {
                 selectRoutePlace(destination)
             }
             if let place = confirmedRoutePlaces[routePlaceKey(destination)] {
@@ -3621,8 +3631,8 @@ private struct PlannerView: View {
     }
     private func hotelCard(_ hotel: NearbyHotel) -> some View {
         let first = selectedVenue(0)
-        let name = hotel.names[language.index]
-        let address = language == .ja ? hotel.addressJP : hotel.addressEN
+        let name = VisitorCopy.show(hotel.names[language.index], language: language)
+        let address = [.ja, .zh, .zht].contains(language) ? hotel.addressJP : hotel.addressEN
         let query = "\(hotel.names[0]), \(hotel.addressJP), Japan"
         return VStack(alignment: .leading, spacing: 12) {
             Text(name).font(.headline)
@@ -3660,7 +3670,7 @@ private struct PlannerView: View {
             Label(extra("arrival"), systemImage: "location.fill").font(.headline)
             Text(venueText(first, 0)).font(.subheadline.bold())
             if selectedIndex(0) == 0 {
-                Text(TravelExtras.arrivalText[route.id]?[language.index] ?? journeyText("newArrival"))
+                Text(VisitorCopy.show(TravelExtras.arrivalText[route.id]?[language.index] ?? journeyText("newArrival"), language: language))
                     .font(.subheadline)
                 if let value = TravelExtras.arrivalSources[route.id], let url = URL(string: value) {
                     translatedGuideLink(extra("officialAccess"), url: url)
@@ -3678,6 +3688,9 @@ private struct PlannerView: View {
     // Overview information is already shown once under the course heading.
     // Each transfer instead needs route-specific directions, not that overview.
     private func featuredTransferNote(from: Venue, to: Venue) -> String? {
+        featuredTransferNoteSource(from: from, to: to).map { VisitorCopy.show($0, language: language) }
+    }
+    private func featuredTransferNoteSource(from: Venue, to: Venue) -> String? {
         guard FeaturedRoutes.info[route.id] != nil else { return nil }
         if route.id == "sns-okusaga" {
             if from.name == "Otagi Nenbutsuji Temple" &&
@@ -3748,7 +3761,7 @@ private struct PlannerView: View {
             } else if let note = featuredTransferNote(from: from, to: to) {
                 Text(note).font(.subheadline)
             } else if isOriginalPair, let legs = TravelExtras.legs[route.id], legs.indices.contains(index - 1) {
-                Text(legs[index - 1][language.index]).font(.subheadline)
+                Text(VisitorCopy.show(legs[index - 1][language.index], language: language)).font(.subheadline)
             } else {
                 Text(extra("walkFallback")).font(.subheadline)
             }
@@ -3782,7 +3795,7 @@ private struct PlannerView: View {
         .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 18))
     }
 
-    private func featuredText(_ key: String) -> String { FeaturedRoutes.ui[key]?[language.index] ?? key }
+    private func featuredText(_ key: String) -> String { VisitorCopy.show(FeaturedRoutes.ui[key]?[language.index] ?? key, language: language) }
 
     private func visibleChoice(_ title: String, selected: Bool, subtitle: String? = nil, action: @escaping () -> Void) -> some View {
         Button(action: action) {
@@ -3943,8 +3956,8 @@ private struct PlannerView: View {
                         .font(.subheadline.bold()).foregroundStyle(PlannerTheme.amber)
                 }
                 if let info = FeaturedRoutes.info[route.id] {
-                    Text(info.fields[language.index][2]).font(.subheadline).lineLimit(3)
-                    Text(info.notes[language.index]).font(.footnote)
+                    Text(VisitorCopy.show(info.fields[language.index][2], language: language)).font(.subheadline).lineLimit(3)
+                    Text(VisitorCopy.show(info.notes[language.index], language: language)).font(.footnote)
                         .foregroundStyle(.secondary).lineLimit(3)
                     if let url = URL(string: info.accessURL) {
                         translatedGuideLink(featuredText("access"), url: url)
@@ -4123,11 +4136,15 @@ private struct PlannerView: View {
     }
 
     private var featuredHomeTitle: String {
-        ["観光コースを選ぶ", "관광 코스 선택", "选择观光路线", "Choose a sightseeing course", "เลือกเส้นทางท่องเที่ยว"][language.index]
+        if language.index == 3, language != .en {
+            return CourseSelectionCopy.get(2, language).replacingOccurrences(of: "③ ", with: "")
+        }
+        return VisitorCopy.show(["観光コースを選ぶ", "관광 코스 선택", "选择观光路线", "Choose a sightseeing course", "เลือกเส้นทางท่องเที่ยว"][language.index], language: language)
     }
 
     private var featuredHomeNote: String {
-        ["地域・都道府県を選び、行きたいコースを決めます", "지역·도시를 고른 뒤 코스를 선택하세요", "先选择地区和城市，再选择路线", "Choose an area, city, then an itinerary", "เลือกภูมิภาค เมือง แล้วเลือกเส้นทาง"][language.index]
+        if language.index == 3, language != .en { return CourseSelectionCopy.get(3, language) }
+        return VisitorCopy.show(["地域・都道府県を選び、行きたいコースを決めます", "지역·도시를 고른 뒤 코스를 선택하세요", "先选择地区和城市，再选择路线", "Choose an area, city, then an itinerary", "เลือกภูมิภาค เมือง แล้วเลือกเส้นทาง"][language.index], language: language)
     }
 
     private func stopCard(_ index: Int) -> some View {
@@ -8560,17 +8577,11 @@ private struct TripPlace: Identifiable, Hashable, Codable {
     let wiki: String
 
     func name(_ language: GuideLanguage) -> String {
-        switch language {
-        case .ja, .zh, .zht: return nameJa
-        default: return nameEn
-        }
+        PlaceNameBook.placeName(self, language)
     }
 
     func area(_ language: GuideLanguage) -> String {
-        switch language {
-        case .ja, .zh, .zht: return areaJa
-        default: return areaEn
-        }
+        PlaceNameBook.areaName(self, language)
     }
 }
 
@@ -8663,7 +8674,7 @@ private enum TripCatalog {
         spot("disney", "東京ディズニーリゾート", "Tokyo Disney Resort", "千葉県 浦安市", "Urayasu, Chiba", 35.6329, 139.8804, "kanto", 8.0, "東京ディズニーリゾート"),
         spot("chinatown", "横浜中華街", "Yokohama Chinatown", "神奈川県 横浜市", "Yokohama, Kanagawa", 35.4428, 139.6460, "kanto", 1.5, "横浜中華街"),
         spot("minatomirai", "横浜みなとみらい", "Minato Mirai, Yokohama", "神奈川県 横浜市", "Yokohama, Kanagawa", 35.4560, 139.6320, "kanto", 1.5, "みなとみらい21"),
-        spot("kamakura", "鎌倉大仏・鶴岡八幡宮", "Great Buddha & Tsurugaoka Hachimangu, Kamakura", "神奈川県 鎌倉市", "Kamakura, Kanagawa", 35.3168, 139.5357, "kanto", 2.0, "鎌倉大仏"),
+        spot("kamakura", "鎌倉大仏・鶴岡八幡宮", "Great Buddha & Tsurugaoka Hachimangu, Kamakura", "神奈川県 鎌倉市", "Kamakura, Kanagawa", 35.3168, 139.5357, "kanto", 2.0, "高徳院"),
         spot("kamakurakoko", "鎌倉高校前駅の踏切", "Kamakura-Kokomae railway crossing", "神奈川県 鎌倉市", "Kamakura, Kanagawa", 35.3069, 139.5003, "kanto", 0.5, "鎌倉高校前駅"),
         spot("enoshima", "江の島", "Enoshima Island", "神奈川県 藤沢市", "Fujisawa, Kanagawa", 35.2995, 139.4800, "kanto", 2.0, "江の島"),
         spot("owakudani", "箱根 大涌谷", "Owakudani, Hakone", "神奈川県 箱根町", "Hakone, Kanagawa", 35.2440, 139.0190, "kanto", 1.5, "大涌谷"),
@@ -8991,7 +9002,7 @@ private enum TripWiki {
     private struct Thumbnail: Decodable { let source: String }
     private struct LangLink: Decodable { let lang: String; let title: String }
 
-    private static func wikiCode(_ language: GuideLanguage) -> String {
+    static func wikiCode(_ language: GuideLanguage) -> String {
         switch language {
         case .zht: return "zh"
         case .fil: return "tl"
@@ -9017,7 +9028,7 @@ private enum TripWiki {
     }
 
     /// Photo, short description and article link for a place, in the app
-    /// language when a translated article exists (otherwise English, then Japanese).
+    /// language. The description is empty when no article exists in that language.
     static func info(keyword: String, language: GuideLanguage) async -> TripWikiInfo? {
         let cacheKey = keyword + "|" + language.rawValue
         if let cached = await TripWikiCache.shared.get(cacheKey) { return cached }
@@ -9037,7 +9048,10 @@ private enum TripWiki {
         let code = wikiCode(language)
         if code != "ja" {
             let links = page.langlinks ?? []
-            let link = links.first { $0.lang == code } ?? links.first { $0.lang == "en" }
+            // Without an article in the selected language no text is shown,
+            // instead of a description in a language the reader did not choose.
+            extract = ""
+            let link = links.first { $0.lang == code }
             if let link {
                 let translated = await fetchPage(apiURL(link.lang, [
                     ("action", "query"), ("format", "json"), ("formatversion", "2"),
@@ -9046,7 +9060,7 @@ private enum TripWiki {
                     ("exintro", "1"), ("explaintext", "1"), ("exsentences", "3")
                 ]))
                 if let text = translated?.extract, !text.isEmpty {
-                    extract = text
+                    extract = ChineseScript.match(text, language)
                     pageURL = translated?.fullurl.flatMap { URL(string: $0) } ?? pageURL
                 }
             }
@@ -9091,7 +9105,9 @@ private struct TripSpotPhoto: View {
         .frame(height: height)
         .clipped()
         .task(id: place.wiki) {
-            info = await TripWiki.info(keyword: place.wiki, language: language)
+            // The Atami article itself only carries a map image.
+            let keyword = place.id == "atami" ? "熱海サンビーチ" : place.wiki
+            info = await TripWiki.info(keyword: keyword, language: language)
             loaded = true
         }
     }
@@ -9158,14 +9174,22 @@ private enum TripPlanText {
         "kanto": ["関東", "간토", "关东", "Kanto (Tokyo area)", "คันโต (โตเกียว)"],
         "chubu": ["中部（富士山・北陸・長野）", "주부 (후지산·호쿠리쿠·나가노)", "中部（富士山·北陆·长野）", "Chubu (Mt. Fuji, Hokuriku, Nagano)", "ชูบุ (ภูเขาไฟฟูจิ ฯลฯ)"],
         "kansai": ["関西（京都・大阪・奈良）", "간사이 (교토·오사카·나라)", "关西（京都·大阪·奈良）", "Kansai (Kyoto, Osaka, Nara)", "คันไซ (เกียวโต โอซาก้า นารา)"],
-        "chugoku": ["中国・四国", "주고쿠·시코쿠", "中国·四国", "Chugoku & Shikoku", "ชูโงกุและชิโกกุ"],
+        "chugoku": ["中国・四国", "주고쿠·시코쿠", "中国地方·四国", "Chugoku & Shikoku", "ชูโงกุและชิโกกุ"],
         "kyushu": ["九州", "규슈", "九州", "Kyushu", "คิวชู"],
         "okinawa": ["沖縄", "오키나와", "冲绳", "Okinawa", "โอกินาว่า"]
     ]
 
     static func get(_ key: String, _ language: GuideLanguage) -> String {
+        if let native = VisitorPlannerCopy.get(key, language) { return native }
         guard let values = strings[key], values.indices.contains(language.index) else { return key }
         return VisitorCopy.show(values[language.index], language: language)
+    }
+
+    static func colon(_ language: GuideLanguage) -> String {
+        switch language {
+        case .ja, .zh, .zht: return "："
+        default: return ": "
+        }
     }
 
     static func hours(_ value: Double, _ language: GuideLanguage) -> String {
@@ -9237,6 +9261,7 @@ private struct TripRegionListView: View {
 private struct TripRegionView: View {
     let region: String
     let language: GuideLanguage
+    @ObservedObject private var placeNames = WikiPlaceNames.shared
     @AppStorage(TripSelectionKeys.spots) private var selectedCSV = ""
 
     private func t(_ key: String) -> String { TripPlanText.get(key, language) }
@@ -9301,6 +9326,7 @@ private struct TripRegionView: View {
 private struct TripSpotDetailView: View {
     let spot: TripPlace
     let language: GuideLanguage
+    @ObservedObject private var placeNames = WikiPlaceNames.shared
     @AppStorage(TripSelectionKeys.spots) private var selectedCSV = ""
     @State private var info: TripWikiInfo?
 
@@ -9333,7 +9359,7 @@ private struct TripSpotDetailView: View {
                         .background(isOn ? PlannerTheme.raised : PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 16))
                 }
                 .buttonStyle(.plain)
-                if let url = TripLinks.map(spot) {
+                if let url = TripLinks.map(spot, language) {
                     Link(destination: url) {
                         Label(t("mapPlace"), systemImage: "map")
                             .font(.subheadline.bold()).foregroundStyle(PlannerTheme.cyan)
@@ -9369,16 +9395,16 @@ private enum TripSelection {
 }
 
 private enum TripLinks {
-    static func map(_ place: TripPlace) -> URL? {
+    static func map(_ place: TripPlace, _ language: GuideLanguage) -> URL? {
         var parts = URLComponents(string: "https://www.google.com/maps/search/")
         parts?.queryItems = [
             URLQueryItem(name: "api", value: "1"),
             URLQueryItem(name: "query", value: "\(place.lat),\(place.lng)")
         ]
-        return parts?.url
+        return parts?.url.map { GoogleMapsLocale.localize($0, language: language) }
     }
 
-    static func route(_ from: TripPlace, _ to: TripPlace, _ mode: TripMoveMode) -> URL? {
+    static func route(_ from: TripPlace, _ to: TripPlace, _ mode: TripMoveMode, _ language: GuideLanguage) -> URL? {
         var parts = URLComponents(string: "https://www.google.com/maps/dir/")
         parts?.queryItems = [
             URLQueryItem(name: "api", value: "1"),
@@ -9386,7 +9412,7 @@ private enum TripLinks {
             URLQueryItem(name: "destination", value: "\(to.lat),\(to.lng)"),
             URLQueryItem(name: "travelmode", value: mode == .short ? "walking" : "transit")
         ]
-        return parts?.url
+        return parts?.url.map { GoogleMapsLocale.localize($0, language: language) }
     }
 }
 
@@ -9399,6 +9425,7 @@ private struct TripSearchResult: Identifiable {
 
 private struct MultiDayTripPlannerView: View {
     let language: GuideLanguage
+    @ObservedObject private var placeNames = WikiPlaceNames.shared
 
     @AppStorage("japanDay.trip.arrival") private var arrivalID = "nrt"
     @AppStorage("japanDay.trip.departure") private var departureID = "nrt"
@@ -9466,6 +9493,10 @@ private struct MultiDayTripPlannerView: View {
         }
         .navigationTitle(t("open"))
         .navigationBarTitleDisplayMode(.inline)
+        .task(id: customJSON) {
+            await placeNames.loadCatalog(language)
+            await placeNames.load(customPlaces.flatMap { [$0.nameJa] + $0.areaJa.components(separatedBy: " ") }, language)
+        }
         .onChange(of: arrivalID) { _ in result = nil }
         .onChange(of: departureID) { _ in result = nil }
         .onChange(of: sameAirport) { _ in result = nil }
@@ -9556,9 +9587,9 @@ private struct MultiDayTripPlannerView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "plus.circle.fill").font(.title3).foregroundStyle(PlannerTheme.amber)
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.name).font(.subheadline.bold()).foregroundStyle(.white)
+                                Text(tripPlace(item).name(language)).font(.subheadline.bold()).foregroundStyle(.white)
                                 if !item.area.isEmpty {
-                                    Text(item.area).font(.caption).foregroundStyle(.secondary)
+                                    Text(tripPlace(item).area(language)).font(.caption).foregroundStyle(.secondary)
                                 }
                             }
                             Spacer(minLength: 0)
@@ -9619,11 +9650,12 @@ private struct MultiDayTripPlannerView: View {
                 return TripSearchResult(name: item.name ?? text, area: area, coordinate: mark.coordinate)
             }
             searchFailed = searchResults.isEmpty
+            await placeNames.load(searchResults.flatMap { [$0.name] + $0.area.components(separatedBy: " ") }, language)
         }
     }
 
-    private func addSearchResult(_ item: TripSearchResult) {
-        let place = TripPlace(
+    private func tripPlace(_ item: TripSearchResult) -> TripPlace {
+        TripPlace(
             id: "custom-" + UUID().uuidString,
             nameJa: item.name,
             nameEn: item.name,
@@ -9635,6 +9667,10 @@ private struct MultiDayTripPlannerView: View {
             hours: 2.0,
             wiki: item.name
         )
+    }
+
+    private func addSearchResult(_ item: TripSearchResult) {
+        let place = tripPlace(item)
         customPlaces = customPlaces + [place]
         searchResults = []
         query = ""
@@ -9745,12 +9781,12 @@ private struct MultiDayTripPlannerView: View {
     private func stepRow(_ step: TripStep) -> some View {
         switch step {
         case let .arrive(airport):
-            row(icon: "airplane.arrival", color: PlannerTheme.cyan, title: t("arrive") + "：" + airport.name(language))
+            row(icon: "airplane.arrival", color: PlannerTheme.cyan, title: t("arrive") + TripPlanText.colon(language) + airport.name(language))
         case let .move(from, to, mode):
             if TripPlanEngine.distanceKm(from, to) >= 0.3 {
                 VStack(alignment: .leading, spacing: 4) {
                     row(icon: icon(for: mode), color: PlannerTheme.violet, title: from.name(language) + " → " + to.name(language), detail: modeText(mode))
-                    if let url = TripLinks.route(from, to, mode) {
+                    if let url = TripLinks.route(from, to, mode, language) {
                         Link(destination: url) {
                             Label(t("route"), systemImage: "map")
                                 .font(.footnote.bold())
@@ -9774,18 +9810,18 @@ private struct MultiDayTripPlannerView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Spacer(minLength: 4)
-                if let url = TripLinks.map(place) {
+                if let url = TripLinks.map(place, language) {
                     Link(t("map"), destination: url)
                         .font(.footnote.bold())
                         .foregroundStyle(PlannerTheme.cyan)
                 }
             }
         case let .stay(place):
-            row(icon: "bed.double.fill", color: PlannerTheme.pink, title: t("stay") + "：" + place.area(language))
+            row(icon: "bed.double.fill", color: PlannerTheme.pink, title: t("stay") + TripPlanText.colon(language) + place.area(language))
         case let .free(place):
-            row(icon: "sun.max.fill", color: PlannerTheme.amber, title: t("free") + "：" + place.area(language), detail: t("freeHint"))
+            row(icon: "sun.max.fill", color: PlannerTheme.amber, title: t("free") + TripPlanText.colon(language) + place.area(language), detail: t("freeHint"))
         case let .depart(airport):
-            row(icon: "airplane.departure", color: PlannerTheme.cyan, title: t("depart") + "：" + airport.name(language))
+            row(icon: "airplane.departure", color: PlannerTheme.cyan, title: t("depart") + TripPlanText.colon(language) + airport.name(language))
         }
     }
 
@@ -9859,7 +9895,11 @@ private enum LocalExploreText {
         "foodNote": ["評価・営業時間・メニューは「口コミ・写真」で確認できます。人気店は行列や定休日に注意してください。", "평점·영업시간·메뉴는 '리뷰·사진'에서 확인하세요. 인기 가게는 대기줄과 휴무일에 주의하세요.", "评分、营业时间和菜单可在“评价·照片”中查看。人气店请注意排队和休息日。", "Check ratings, hours and menus under Reviews & photos. Popular places may have queues or closing days.", "ดูคะแนน เวลาเปิด และเมนูได้ที่ รีวิว·รูปภาพ ร้านดังอาจต้องต่อคิวหรือมีวันหยุด"],
         "source": ["検索結果は地図サービスの情報です。営業時間・開催状況は出発前に確認してください。", "검색 결과는 지도 서비스 정보입니다. 영업시간·개최 여부는 출발 전에 확인하세요.", "结果来自地图服务。出发前请确认营业时间与活动状况。", "Results come from map services. Check opening hours and event status before you go.", "ผลลัพธ์มาจากบริการแผนที่ ตรวจสอบเวลาเปิดและสถานะงานก่อนออกเดินทาง"],
     ]
-    static func get(_ key: String, _ language: GuideLanguage) -> String { strings[key]?[language.index] ?? key }
+    static func get(_ key: String, _ language: GuideLanguage) -> String {
+        let shared = ["open": "nearOpen", "tagline": "nearTagline", "entryNote": "nearNote", "title": "nearOpen", "go": "search"]
+        if let name = shared[key], let native = VisitorPlannerCopy.get(name, language) { return native }
+        return VisitorCopy.show(strings[key]?[language.index] ?? key, language: language)
+    }
 }
 
 private struct LocalExploreGenre: Identifiable {
@@ -9870,7 +9910,7 @@ private struct LocalExploreGenre: Identifiable {
     let appleQueries: [String]
     let categories: [MKPointOfInterestCategory]
     let rankFirst: Bool
-    func label(_ language: GuideLanguage) -> String { labels[language.index] }
+    func label(_ language: GuideLanguage) -> String { VisitorCopy.show(labels[language.index], language: language) }
 
     static let sights: [LocalExploreGenre] = [
         LocalExploreGenre(id: "top", labels: ["おすすめ観光", "추천 관광", "推荐景点", "Top sights", "ที่เที่ยวแนะนำ"], symbol: "star.fill",
@@ -10325,5 +10365,311 @@ private struct LocalExploreView: View {
         spots = found
         loading = false
         searched = true
+    }
+}
+
+// PLACE_LANGUAGE_20261226: every place name, area and planner label follows the
+// selected language. Chinese, Korean and Thai names are bundled. The other
+// languages use the title of the Wikipedia article in that language, saved on
+// the device after the first download; English is shown only until it arrives
+// or when no article exists in that language.
+private enum PlaceNameBook {
+    // Japanese name -> [Simplified Chinese, Korean, Thai]
+    private static let names: [String: [String]] = {
+        let json = #"""
+{"美瑛 青い池":["美瑛 青池","비에이 청의 호수","สระน้ำสีฟ้า บิเอะ"],"ファーム富田（ラベンダー畑）":["富田农场（薰衣草田）","팜 도미타 (라벤더 밭)","ฟาร์มโทมิตะ (ทุ่งลาเวนเดอร์)"],"旭山動物園":["旭山动物园","아사히야마 동물원","สวนสัตว์อาซาฮิยามะ"],"小樽運河":["小樽运河","오타루 운하","คลองโอตารุ"],"札幌 大通公園・時計台":["札幌 大通公园·钟楼","삿포로 오도리 공원·시계탑","สวนโอโดริและหอนาฬิกาซัปโปโร"],"函館山の夜景":["函馆山夜景","하코다테산 야경","วิวกลางคืนภูเขาฮาโกดาเตะ"],"五稜郭":["五棱郭","고료카쿠","ป้อมโกเรียวคาคุ"],"登別 地獄谷":["登别 地狱谷","노보리베쓰 지고쿠다니(지옥계곡)","หุบเขานรกจิโกคุดานิ โนโบริเบ็ตสึ"],"知床五湖":["知床五湖","시레토코 오호(다섯 호수)","ทะเลสาบทั้งห้าชิเระโตโกะ"],"銀山温泉":["银山温泉","긴잔 온천","กินซังออนเซ็น"],"山寺（立石寺）":["山寺（立石寺）","야마데라(릿샤쿠지)","วัดยามาเดระ (ริชชากุจิ)"],"中尊寺 金色堂":["中尊寺 金色堂","주손지 곤지키도(금색당)","วัดชูซนจิ วิหารทองคอนจิกิโด"],"松島":["松岛","마쓰시마","อ่าวมัตสึชิมะ"],"奥入瀬渓流":["奥入濑溪流","오이라세 계류","ลำธารโออิราเสะ"],"弘前城":["弘前城","히로사키성","ปราสาทฮิโรซากิ"],"角館 武家屋敷通り":["角馆 武家屋敷街","가쿠노다테 무사 저택 거리","ย่านบ้านซามูไรคาคุโนดาเตะ"],"大内宿":["大内宿","오우치주쿠","หมู่บ้านโออุจิจูกุ"],"会津若松 鶴ヶ城":["会津若松 鹤城","아이즈와카마쓰 쓰루가성","ปราสาทสึรุกะ ไอสึวากามัตสึ"],"浅草寺・雷門":["浅草寺·雷门","센소지·가미나리몬","วัดเซ็นโซจิและประตูคามินาริมง"],"東京スカイツリー":["东京晴空塔","도쿄 스카이트리","โตเกียวสกายทรี"],"東京タワー":["东京塔","도쿄 타워","โตเกียวทาวเวอร์"],"渋谷スクランブル交差点・SHIBUYA SKY":["涩谷十字路口·SHIBUYA SKY","시부야 스크램블 교차로·시부야 스카이","ห้าแยกชิบูย่าและ SHIBUYA SKY"],"チームラボプラネッツ":["teamLab Planets（丰洲）","팀랩 플래닛","ทีมแล็บแพลนเน็ตส์"],"明治神宮・原宿 竹下通り":["明治神宫·原宿竹下通","메이지 신궁·하라주쿠 다케시타 거리","ศาลเจ้าเมจิและถนนทาเคชิตะ ฮาราจูกุ"],"築地場外市場":["筑地场外市场","쓰키지 장외시장","ตลาดนอกสึกิจิ"],"秋葉原":["秋叶原","아키하바라","อากิฮาบาระ"],"上野公園":["上野公园","우에노 공원","สวนอุเอโนะ"],"東京ディズニーリゾート":["东京迪士尼度假区","도쿄 디즈니 리조트","โตเกียวดิสนีย์รีสอร์ต"],"横浜中華街":["横滨中华街","요코하마 차이나타운","ไชน่าทาวน์โยโกฮามะ"],"横浜みなとみらい":["横滨港未来","요코하마 미나토미라이","มินาโตะมิไร โยโกฮามะ"],"鎌倉大仏・鶴岡八幡宮":["镰仓大佛·鹤冈八幡宫","가마쿠라 대불·쓰루가오카 하치만구","พระใหญ่คามาคุระและศาลเจ้าสึรุงะโอกะฮาจิมังกู"],"鎌倉高校前駅の踏切":["镰仓高校前站平交道口","가마쿠라코코마에역 건널목","ทางรถไฟหน้าสถานีคามาคุระโคโคมาเอะ"],"江の島":["江之岛","에노시마","เกาะเอโนชิมะ"],"箱根 大涌谷":["箱根 大涌谷","하코네 오와쿠다니","โอวาคุดานิ ฮาโกเนะ"],"日光東照宮":["日光东照宫","닛코 도쇼구","ศาลเจ้านิกโกโทโชกุ"],"川越 時の鐘・菓子屋横丁":["川越 时之钟·糖果屋横丁","가와고에 시간의 종·과자점 골목","หอระฆังโทคิโนะคาเนะและตรอกขนม คาวาโกเอะ"],"草津温泉 湯畑":["草津温泉 汤畑","구사쓰 온천 유바타케","ยูบาตาเกะ คุซัตสึออนเซ็น"],"国営ひたち海浜公園":["国营常陆海滨公园","국영 히타치 해변공원","สวนริมทะเลฮิตาชิ"],"新倉山浅間公園（忠霊塔と富士山）":["新仓山浅间公园（忠灵塔与富士山）","아라쿠라야마 센겐 공원 (충령탑과 후지산)","สวนอาราคุระยามะเซ็นเก็น (เจดีย์ชูเรโตะและภูเขาไฟฟูจิ)"],"河口湖 大石公園":["河口湖 大石公园","가와구치코 오이시 공원","สวนโออิชิ ทะเลสาบคาวากูจิโกะ"],"熱海":["热海","아타미","อาตามิ"],"白川郷 合掌造り集落":["白川乡 合掌村","시라카와고 갓쇼즈쿠리 마을","หมู่บ้านชิราคาวาโกะ"],"飛騨高山 古い町並":["飞驒高山 古街","히다 다카야마 옛 거리","ย่านเมืองเก่าทาคายามะ"],"兼六園・金沢21世紀美術館":["兼六园·金泽21世纪美术馆","겐로쿠엔·가나자와 21세기 미술관","สวนเค็นโรคุเอ็นและพิพิธภัณฑ์ศิลปะศตวรรษที่ 21 คานาซาวะ"],"金沢 ひがし茶屋街":["金泽 东茶屋街","가나자와 히가시 차야 거리","ย่านโรงน้ำชาฮิงาชิชายะ คานาซาวะ"],"松本城":["松本城","마쓰모토성","ปราสาทมัตสึโมโตะ"],"善光寺":["善光寺","젠코지","วัดเซ็นโคจิ"],"地獄谷野猿公苑（スノーモンキー）":["地狱谷野猿公苑（雪猴）","지고쿠다니 야생원숭이공원 (스노 몽키)","สวนลิงหิมะจิโกคุดานิ"],"軽井沢":["轻井泽","가루이자와","คารุอิซาวะ"],"上高地":["上高地","가미코치","คามิโกจิ"],"妻籠宿":["妻笼宿","쓰마고주쿠","หมู่บ้านสึมาโกะจูกุ"],"立山黒部アルペンルート":["立山黑部阿尔卑斯路线","다테야마 구로베 알펜루트","เส้นทางทาเตยามะคุโรเบะแอลไพน์"],"黒部峡谷トロッコ電車":["黑部峡谷小火车","구로베 협곡 도롯코 열차","รถไฟชมวิวหุบเขาคุโรเบะ"],"名古屋城":["名古屋城","나고야성","ปราสาทนาโกย่า"],"伏見稲荷大社（千本鳥居）":["伏见稻荷大社（千本鸟居）","후시미이나리 신사 (센본토리이)","ศาลเจ้าฟูชิมิอินาริ (เสาโทริอิพันต้น)"],"清水寺":["清水寺","기요미즈데라","วัดคิโยมิซุเดระ"],"嵐山 竹林の小径・渡月橋":["岚山 竹林小径·渡月桥","아라시야마 대나무숲·도게쓰교","ป่าไผ่อาราชิยามะและสะพานโทเก็ตสึเคียว"],"金閣寺":["金阁寺","긴카쿠지(금각사)","วัดคินคาคุจิ (วัดทอง)"],"銀閣寺・哲学の道":["银阁寺·哲学之道","긴카쿠지(은각사)·철학의 길","วัดกินคาคุจิและทางเดินสายปราชญ์"],"祇園・花見小路":["祇园·花见小路","기온·하나미코지","กิออนและถนนฮานามิโคจิ"],"宇治 平等院":["宇治 平等院","우지 뵤도인","วัดเบียวโดอิน อุจิ"],"天橋立":["天桥立","아마노하시다테","อามาโนะฮาชิดาเตะ"],"奈良公園・東大寺":["奈良公园·东大寺","나라 공원·도다이지","สวนนาราและวัดโทไดจิ"],"道頓堀・グリコサイン":["道顿堀·格力高招牌","도톤보리·글리코 간판","โดทงโบริและป้ายกูลิโกะ"],"新世界・通天閣":["新世界·通天阁","신세카이·쓰텐카쿠","ชินเซไกและหอคอยสึเท็นคาคุ"],"ユニバーサル・スタジオ・ジャパン":["日本环球影城","유니버설 스튜디오 재팬","ยูนิเวอร์แซลสตูดิโอเจแปน"],"大阪城":["大阪城","오사카성","ปราสาทโอซาก้า"],"海遊館":["海游馆","가이유칸 수족관","พิพิธภัณฑ์สัตว์น้ำไคยูคัง"],"姫路城":["姬路城","히메지성","ปราสาทฮิเมจิ"],"神戸 北野異人館・ハーバーランド":["神户 北野异人馆·临海乐园","고베 기타노 이진칸·하버랜드","ย่านคิตาโนะและฮาร์เบอร์แลนด์ โกเบ"],"高野山 奥之院":["高野山 奥之院","고야산 오쿠노인","โอคุโนะอิน ภูเขาโคยะ"],"那智の滝・熊野那智大社":["那智瀑布·熊野那智大社","나치 폭포·구마노 나치 신사","น้ำตกนาจิและศาลเจ้าคุมาโนะนาจิ"],"白浜 アドベンチャーワールド":["白滨 冒险世界","시라하마 어드벤처 월드","แอดเวนเจอร์เวิลด์ ชิราฮามะ"],"伊勢神宮 内宮・おかげ横丁":["伊势神宫 内宫·托福横丁","이세 신궁 내궁·오카게요코초","ศาลเจ้าอิเสะ (ไนกู) และโอคาเงะโยโกโจ"],"厳島神社（宮島）":["严岛神社（宫岛）","이쓰쿠시마 신사 (미야지마)","ศาลเจ้าอิตสึกุชิมะ (มิยาจิมะ)"],"原爆ドーム・平和記念公園":["原子弹爆炸圆顶屋·和平纪念公园","원폭 돔·평화기념공원","โดมปรมาณูและสวนอนุสรณ์สันติภาพ"],"倉敷美観地区":["仓敷美观地区","구라시키 미관지구","ย่านเมืองเก่าคุราชิกิบิคัง"],"岡山後楽園":["冈山后乐园","오카야마 고라쿠엔","สวนโคราคุเอ็น โอคายามะ"],"出雲大社":["出云大社","이즈모타이샤","ศาลเจ้าอิซุโมะไทฉะ"],"鳥取砂丘":["鸟取沙丘","돗토리 사구","เนินทรายทตโตริ"],"秋芳洞・秋吉台":["秋芳洞·秋吉台","아키요시도 동굴·아키요시다이","ถ้ำอากิโยชิและที่ราบสูงอากิโยชิได"],"直島 地中美術館":["直岛 地中美术馆","나오시마 지추 미술관","พิพิธภัณฑ์ศิลปะชิจู นาโอชิมะ"],"金刀比羅宮（こんぴらさん）":["金刀比罗宫","고토히라궁 (곤피라상)","ศาลเจ้าโคโตฮิระ (คมปิระซัง)"],"鳴門の渦潮":["鸣门漩涡","나루토 소용돌이","น้ำวนนารุโตะ"],"祖谷のかずら橋":["祖谷葛藤桥","이야 가즈라바시(덩굴다리)","สะพานเถาวัลย์อิยะคาซุระบาชิ"],"道後温泉本館":["道后温泉本馆","도고 온천 본관","โดโกะออนเซ็น ฮนคัง"],"高知 桂浜":["高知 桂滨","고치 가쓰라하마","หาดคัตสึราฮามะ โคจิ"],"太宰府天満宮":["太宰府天满宫","다자이후 덴만구","ศาลเจ้าดาไซฟุเท็นมังกู"],"博多・中洲の屋台":["博多·中洲路边摊","하카타·나카스 포장마차","ร้านแผงลอยยาไต นากาสุ ฮากาตะ"],"門司港レトロ":["门司港怀旧区","모지코 레트로","โมจิโกะเรโทร"],"長崎 グラバー園・稲佐山の夜景":["长崎 哥拉巴园·稻佐山夜景","나가사키 글로버 가든·이나사야마 야경","สวนโกลเวอร์และวิวกลางคืนภูเขาอินาสะ นางาซากิ"],"軍艦島（端島）":["军舰岛（端岛）","군함도 (하시마)","เกาะกุนคันจิมะ (ฮาชิมะ)"],"ハウステンボス":["豪斯登堡","하우스텐보스","เฮาส์เทนบอช"],"別府 地獄めぐり":["别府 地狱温泉巡游","벳푸 지옥 순례","บ่อน้ำพุร้อนนรก เบปปุ"],"由布院 金鱗湖":["由布院 金鳞湖","유후인 긴린코 호수","ทะเลสาบคินริน ยูฟุอิน"],"高千穂峡":["高千穗峡","다카치호 협곡","หุบเขาทาคาจิโฮะ"],"熊本城":["熊本城","구마모토성","ปราสาทคุมาโมโตะ"],"阿蘇 草千里ヶ浜":["阿苏 草千里滨","아소 구사센리","ทุ่งหญ้าคุซะเซ็นริ ภูเขาอาโซะ"],"桜島":["樱岛","사쿠라지마","ภูเขาไฟซากุระจิมะ"],"屋久島":["屋久岛","야쿠시마","เกาะยากุชิมะ"],"沖縄美ら海水族館":["冲绳美丽海水族馆","오키나와 추라우미 수족관","พิพิธภัณฑ์สัตว์น้ำจูราอุมิ โอกินาว่า"],"古宇利島":["古宇利岛","고우리섬","เกาะโคอุริ"],"万座毛":["万座毛","만자모","แหลมมันซาโม"],"那覇 国際通り":["那霸 国际通","나하 국제거리","ถนนโคคุไซโดริ นาฮะ"],"首里城公園":["首里城公园","슈리성 공원","สวนปราสาทชูริ"],"斎場御嶽":["斋场御岳","세이화 우타키","เซฟาอุทากิ"],"石垣島 川平湾":["石垣岛 川平湾","이시가키섬 가비라만","อ่าวคาบิระ เกาะอิชิงากิ"],"竹富島":["竹富岛","다케토미섬","เกาะทาเคโทมิ"],"宮古島 与那覇前浜ビーチ":["宫古岛 与那霸前滨海滩","미야코섬 요나하마에하마 해변","หาดโยนาฮะมาเอฮามะ เกาะมิยาโกะ"],"成田空港":["东京成田机场","나리타 공항","สนามบินนาริตะ"],"羽田空港":["东京羽田机场","하네다 공항","สนามบินฮาเนดะ"],"関西空港":["大阪关西机场","간사이 공항","สนามบินคันไซ"],"大阪（伊丹）空港":["大阪伊丹机场","오사카 이타미 공항","สนามบินอิตามิ โอซาก้า"],"中部国際空港（名古屋）":["名古屋中部国际机场","나고야 주부 국제공항","สนามบินชูบุเซ็นแทรร์ นาโกย่า"],"新千歳空港（札幌）":["札幌新千岁机场","삿포로 신치토세 공항","สนามบินชินชิโตเสะ ซัปโปโร"],"福岡空港":["福冈机场","후쿠오카 공항","สนามบินฟุกุโอกะ"],"那覇空港（沖縄）":["冲绳那霸机场","오키나와 나하 공항","สนามบินนาฮะ โอกินาว่า"],"仙台空港":["仙台机场","센다이 공항","สนามบินเซนได"],"函館空港":["函馆机场","하코다테 공항","สนามบินฮาโกดาเตะ"],"新潟空港":["新潟机场","니가타 공항","สนามบินนีงาตะ"],"小松空港（金沢）":["小松机场（金泽）","고마쓰 공항 (가나자와)","สนามบินโคมัตสึ คานาซาวะ"],"神戸空港":["神户机场","고베 공항","สนามบินโกเบ"],"岡山空港":["冈山机场","오카야마 공항","สนามบินโอคายามะ"],"広島空港":["广岛机场","히로시마 공항","สนามบินฮิโรชิมะ"],"高松空港":["高松机场","다카마쓰 공항","สนามบินทาคามัตสึ"],"松山空港":["松山机场","마쓰야마 공항","สนามบินมัตสึยามะ"],"長崎空港":["长崎机场","나가사키 공항","สนามบินนางาซากิ"],"熊本空港":["熊本机场","구마모토 공항","สนามบินคุมาโมโตะ"],"鹿児島空港":["鹿儿岛机场","가고시마 공항","สนามบินคาโงชิมะ"],"北海道":["北海道","홋카이도","ฮอกไกโด"],"青森県":["青森县","아오모리현","อาโอโมริ"],"岩手県":["岩手县","이와테현","อิวาเตะ"],"宮城県":["宫城县","미야기현","มิยางิ"],"秋田県":["秋田县","아키타현","อากิตะ"],"山形県":["山形县","야마가타현","ยามากาตะ"],"福島県":["福岛县","후쿠시마현","ฟุกุชิมะ"],"茨城県":["茨城县","이바라키현","อิบารากิ"],"栃木県":["栃木县","도치기현","โทจิงิ"],"群馬県":["群马县","군마현","กุนมะ"],"埼玉県":["埼玉县","사이타마현","ไซตามะ"],"千葉県":["千叶县","지바현","ชิบะ"],"東京都":["东京都","도쿄도","โตเกียว"],"神奈川県":["神奈川县","가나가와현","คานางาวะ"],"新潟県":["新潟县","니가타현","นีงาตะ"],"富山県":["富山县","도야마현","โทยามะ"],"石川県":["石川县","이시카와현","อิชิกาวะ"],"福井県":["福井县","후쿠이현","ฟุกุอิ"],"山梨県":["山梨县","야마나시현","ยามานาชิ"],"長野県":["长野县","나가노현","นางาโนะ"],"岐阜県":["岐阜县","기후현","กิฟุ"],"静岡県":["静冈县","시즈오카현","ชิซูโอกะ"],"愛知県":["爱知县","아이치현","ไอจิ"],"三重県":["三重县","미에현","มิเอะ"],"滋賀県":["滋贺县","시가현","ชิงะ"],"京都府":["京都府","교토부","เกียวโต"],"大阪府":["大阪府","오사카부","โอซาก้า"],"兵庫県":["兵库县","효고현","เฮียวโงะ"],"奈良県":["奈良县","나라현","นารา"],"和歌山県":["和歌山县","와카야마현","วาคายามะ"],"鳥取県":["鸟取县","돗토리현","ทตโตริ"],"島根県":["岛根县","시마네현","ชิมาเนะ"],"岡山県":["冈山县","오카야마현","โอคายามะ"],"広島県":["广岛县","히로시마현","ฮิโรชิมะ"],"山口県":["山口县","야마구치현","ยามากูจิ"],"徳島県":["德岛县","도쿠시마현","โทคุชิมะ"],"香川県":["香川县","가가와현","คางาวะ"],"愛媛県":["爱媛县","에히메현","เอฮิเมะ"],"高知県":["高知县","고치현","โคจิ"],"福岡県":["福冈县","후쿠오카현","ฟุกุโอกะ"],"佐賀県":["佐贺县","사가현","ซากะ"],"長崎県":["长崎县","나가사키현","นางาซากิ"],"熊本県":["熊本县","구마모토현","คุมาโมโตะ"],"大分県":["大分县","오이타현","โออิตะ"],"宮崎県":["宫崎县","미야자키현","มิยาซากิ"],"鹿児島県":["鹿儿岛县","가고시마현","คาโงชิมะ"],"沖縄県":["冲绳县","오키나와현","โอกินาว่า"],"美瑛町":["美瑛町","비에이초","บิเอะ"],"中富良野町":["中富良野町","나카후라노초","นากาฟุราโนะ"],"旭川市":["旭川市","아사히카와시","อาซาฮิกาวะ"],"小樽市":["小樽市","오타루시","โอตารุ"],"札幌市":["札幌市","삿포로시","ซัปโปโร"],"函館市":["函馆市","하코다테시","ฮาโกดาเตะ"],"登別市":["登别市","노보리베쓰시","โนโบริเบ็ตสึ"],"斜里町":["斜里町","샤리초","ชาริ"],"尾花沢市":["尾花泽市","오바나자와시","โอบานาซาวะ"],"山形市":["山形市","야마가타시","เมืองยามากาตะ"],"平泉町":["平泉町","히라이즈미초","ฮิราอิซูมิ"],"松島町":["松岛町","마쓰시마마치","มัตสึชิมะ"],"十和田市":["十和田市","도와다시","โทวาดะ"],"弘前市":["弘前市","히로사키시","ฮิโรซากิ"],"仙北市":["仙北市","센보쿠시","เซ็มโบกุ"],"下郷町":["下乡町","시모고마치","ชิโมโง"],"会津若松市":["会津若松市","아이즈와카마쓰시","ไอสึวากามัตสึ"],"台東区浅草":["台东区浅草","다이토구 아사쿠사","อาซากุสะ"],"墨田区押上":["墨田区押上","스미다구 오시아게","โอชิอาเงะ"],"港区芝公園":["港区芝公园","미나토구 시바코엔","ชิบะโคเอ็น"],"渋谷区":["涩谷区","시부야구","ชิบูย่า"],"江東区豊洲":["江东区丰洲","고토구 도요스","โทโยสุ"],"渋谷区原宿":["涩谷区原宿","시부야구 하라주쿠","ฮาราจูกุ"],"中央区築地":["中央区筑地","주오구 쓰키지","สึกิจิ"],"千代田区":["千代田区","지요다구","ชิโยดะ"],"台東区":["台东区","다이토구","ไทโต"],"浦安市":["浦安市","우라야스시","อุรายาซุ"],"横浜市":["横滨市","요코하마시","โยโกฮามะ"],"鎌倉市":["镰仓市","가마쿠라시","คามาคุระ"],"藤沢市":["藤泽市","후지사와시","ฟูจิซาวะ"],"箱根町":["箱根町","하코네마치","ฮาโกเนะ"],"日光市":["日光市","닛코시","นิกโก"],"川越市":["川越市","가와고에시","คาวาโกเอะ"],"草津町":["草津町","구사쓰마치","คุซัตสึ"],"ひたちなか市":["常陆那珂市","히타치나카시","ฮิตาจินากะ"],"富士吉田市":["富士吉田市","후지요시다시","ฟูจิโยชิดะ"],"富士河口湖町":["富士河口湖町","후지카와구치코마치","ฟูจิคาวากูจิโกะ"],"熱海市":["热海市","아타미시","เมืองอาตามิ"],"白川村":["白川村","시라카와무라","ชิราคาวะ"],"高山市":["高山市","다카야마시","ทาคายามะ"],"金沢市":["金泽市","가나자와시","คานาซาวะ"],"松本市":["松本市","마쓰모토시","มัตสึโมโตะ"],"長野市":["长野市","나가노시","เมืองนางาโนะ"],"山ノ内町":["山之内町","야마노우치마치","ยามาโนะอุจิ"],"軽井沢町":["轻井泽町","가루이자와마치","เมืองคารุอิซาวะ"],"南木曽町":["南木曾町","나기소마치","นางิโซะ"],"立山町":["立山町","다테야마마치","ทาเตยามะ"],"黒部市":["黑部市","구로베시","คุโรเบะ"],"名古屋市":["名古屋市","나고야시","นาโกย่า"],"京都市伏見区":["京都市伏见区","교토시 후시미구","เขตฟูชิมิ เมืองเกียวโต"],"京都市東山区":["京都市东山区","교토시 히가시야마구","เขตฮิงาชิยามะ เมืองเกียวโต"],"京都市右京区":["京都市右京区","교토시 우쿄구","เขตอุเกียว เมืองเกียวโต"],"京都市北区":["京都市北区","교토시 기타구","เขตคิตะ เมืองเกียวโต"],"京都市左京区":["京都市左京区","교토시 사쿄구","เขตซาเกียว เมืองเกียวโต"],"宇治市":["宇治市","우지시","อุจิ"],"宮津市":["宫津市","미야즈시","มิยาซุ"],"奈良市":["奈良市","나라시","เมืองนารา"],"大阪市中央区":["大阪市中央区","오사카시 주오구","เขตชูโอ เมืองโอซาก้า"],"大阪市浪速区":["大阪市浪速区","오사카시 나니와구","เขตนานิวะ เมืองโอซาก้า"],"大阪市此花区":["大阪市此花区","오사카시 고노하나구","เขตโคโนฮานะ เมืองโอซาก้า"],"大阪市港区":["大阪市港区","오사카시 미나토구","เขตมินาโตะ เมืองโอซาก้า"],"姫路市":["姬路市","히메지시","ฮิเมจิ"],"神戸市":["神户市","고베시","โกเบ"],"高野町":["高野町","고야초","โคยะ"],"那智勝浦町":["那智胜浦町","나치카쓰우라초","นาจิคัตสึอุระ"],"白浜町":["白滨町","시라하마초","ชิราฮามะ"],"伊勢市":["伊势市","이세시","อิเสะ"],"廿日市市宮島":["廿日市市宫岛","하쓰카이치시 미야지마","มิยาจิมะ"],"広島市":["广岛市","히로시마시","เมืองฮิโรชิมะ"],"倉敷市":["仓敷市","구라시키시","คุราชิกิ"],"岡山市":["冈山市","오카야마시","เมืองโอคายามะ"],"出雲市":["出云市","이즈모시","อิซุโมะ"],"鳥取市":["鸟取市","돗토리시","เมืองทตโตริ"],"美祢市":["美祢市","미네시","มิเนะ"],"直島町":["直岛町","나오시마초","นาโอชิมะ"],"琴平町":["琴平町","고토히라초","โคโตฮิระ"],"鳴門市":["鸣门市","나루토시","นารุโตะ"],"三好市":["三好市","미요시시","มิโยชิ"],"松山市":["松山市","마쓰야마시","มัตสึยามะ"],"高知市":["高知市","고치시","เมืองโคจิ"],"太宰府市":["太宰府市","다자이후시","ดาไซฟุ"],"福岡市":["福冈市","후쿠오카시","เมืองฟุกุโอกะ"],"北九州市":["北九州市","기타큐슈시","คิตะคิวชู"],"長崎市":["长崎市","나가사키시","เมืองนางาซากิ"],"佐世保市":["佐世保市","사세보시","ซาเซโบะ"],"別府市":["别府市","벳푸시","เบปปุ"],"由布市":["由布市","유후시","ยูฟุ"],"高千穂町":["高千穗町","다카치호초","ทาคาจิโฮะ"],"熊本市":["熊本市","구마모토시","เมืองคุมาโมโตะ"],"阿蘇市":["阿苏市","아소시","อาโซะ"],"鹿児島市":["鹿儿岛市","가고시마시","เมืองคาโงชิมะ"],"屋久島町":["屋久岛町","야쿠시마초","ยากุชิมะ"],"本部町":["本部町","모토부초","โมโตบุ"],"今帰仁村":["今归仁村","나키진손","นากิจิน"],"恩納村":["恩纳村","온나손","อนนะ"],"那覇市":["那霸市","나하시","นาฮะ"],"南城市":["南城市","난조시","นันโจ"],"石垣市":["石垣市","이시가키시","อิชิงากิ"],"竹富町":["竹富町","다케토미초","ทาเคโทมิ"],"宮古島市":["宫古岛市","미야코지마시","มิยาโกจิมะ"],"大通公園":["大通公园","오도리 공원","สวนโอโดริ"],"さっぽろテレビ塔":["札幌电视塔","삿포로 TV타워","หอโทรทัศน์ซัปโปโร"],"札幌市時計台":["札幌市钟楼","삿포로 시계탑","หอนาฬิกาซัปโปโร"],"狸小路商店街":["狸小路商店街","다누키코지 상점가","ย่านการค้าทานุกิโคจิ"],"函館朝市":["函馆朝市","하코다테 아침시장","ตลาดเช้าฮาโกดาเตะ"],"金森赤レンガ倉庫":["金森红砖仓库","가네모리 아카렌가 창고","โกดังอิฐแดงคาเนโมริ"],"八幡坂":["八幡坂","하치만자카 언덕","เนินฮาจิมันซากะ"],"旧函館区公会堂":["旧函馆区公会堂","구 하코다테구 공회당","หอประชุมเก่าฮาโกดาเตะ"],"青森駅":["青森站","아오모리역","สถานีอาโอโมริ"],"ねぶたの家 ワ・ラッセ":["睡魔之家 WA RASSE","네부타의 집 와랏세","พิพิธภัณฑ์เนบุตะ วารัสเซ"],"A-FACTORY":["A-FACTORY","A-FACTORY","A-FACTORY"],"青森県観光物産館アスパム":["青森县观光物产馆 ASPAM","아오모리현 관광물산관 아스팜","อาคารอัสปัม อาโอโมริ"],"盛岡城跡公園":["盛冈城迹公园","모리오카 성터 공원","สวนซากปราสาทโมริโอกะ"],"もりおか歴史文化館":["盛冈历史文化馆","모리오카 역사문화관","พิพิธภัณฑ์ประวัติศาสตร์และวัฒนธรรมโมริโอกะ"],"桜山神社":["樱山神社","사쿠라야마 신사","ศาลเจ้าซากุรายามะ"],"岩手銀行赤レンガ館":["岩手银行红砖馆","이와테은행 붉은벽돌관","อาคารอิฐแดงธนาคารอิวาเตะ"],"仙台駅":["仙台站","센다이역","สถานีเซนได"],"瑞鳳殿":["瑞凤殿","즈이호덴","สุสานซุยโฮเด็น"],"仙台城跡":["仙台城遗址","센다이 성터","ซากปราสาทเซนได"],"定禅寺通":["定禅寺大道","조젠지도리","ถนนโจเซ็นจิ"],"秋田駅":["秋田站","아키타역","สถานีอากิตะ"],"千秋公園":["千秋公园","센슈 공원","สวนเซ็นชู"],"秋田県立美術館":["秋田县立美术馆","아키타 현립미술관","พิพิธภัณฑ์ศิลปะอากิตะ"],"秋田市民市場":["秋田市民市场","아키타 시민시장","ตลาดชาวเมืองอากิตะ"],"山形駅":["山形站","야마가타역","สถานียามากาตะ"],"霞城公園":["霞城公园","가조 공원","สวนคาโจ"],"山形美術館":["山形美术馆","야마가타 미술관","พิพิธภัณฑ์ศิลปะยามากาตะ"],"文翔館":["文翔馆","분쇼칸","อาคารบุนโชคัง"],"会津若松駅":["会津若松站","아이즈와카마쓰역","สถานีไอสึวากามัตสึ"],"鶴ヶ城":["鹤城","쓰루가성","ปราสาทสึรุกะ"],"御薬園":["御药园","오야쿠엔","สวนโอยาคุเอ็น"],"七日町通り":["七日町通","나노카마치 거리","ถนนนาโนกะมาจิ"],"水戸駅":["水户站","미토역","สถานีมิโตะ"],"弘道館":["弘道馆","고도칸","โรงเรียนโคโดคัง"],"偕楽園":["偕乐园","가이라쿠엔","สวนไคราคุเอ็น"],"千波湖":["千波湖","센바호","ทะเลสาบเซ็นบะ"],"神橋":["神桥","신쿄 다리","สะพานชินเคียว"],"輪王寺":["轮王寺","린노지","วัดรินโนจิ"],"日光二荒山神社":["日光二荒山神社","닛코 후타라산 신사","ศาลเจ้านิกโกฟุตาราซัง"],"草津温泉バスターミナル":["草津温泉巴士总站","구사쓰 온천 버스터미널","สถานีรถบัสคุซัตสึออนเซ็น"],"湯畑":["汤畑","유바타케","ยูบาตาเกะ"],"熱乃湯":["热乃汤","네쓰노유","เน็ตสึโนะยุ"],"西の河原公園":["西之河原公园","사이노카와라 공원","สวนไซโนะคาวาระ"],"川越一番街":["川越一番街","가와고에 이치반가이","ถนนอิจิบังไก คาวาโกเอะ"],"時の鐘":["时之钟","시간의 종","หอระฆังโทคิโนะคาเนะ"],"菓子屋横丁":["糖果屋横丁","과자점 골목","ตรอกขนมคาชิยะโยโกโจ"],"川越氷川神社":["川越冰川神社","가와고에 히카와 신사","ศาลเจ้าคาวาโกเอะฮิคาวะ"],"成田駅":["成田站","나리타역","สถานีนาริตะ"],"成田山表参道":["成田山表参道","나리타산 오모테산도","ถนนโอโมเตะซันโด นาริตะซัง"],"成田山新勝寺":["成田山新胜寺","나리타산 신쇼지","วัดนาริตะซังชินโชจิ"],"成田山公園":["成田山公园","나리타산 공원","สวนนาริตะซัง"],"明治神宮":["明治神宫","메이지 신궁","ศาลเจ้าเมจิ"],"竹下通り":["竹下通","다케시타 거리","ถนนทาเคชิตะ"],"表参道":["表参道","오모테산도","โอโมเตะซันโด"],"ハチ公前広場":["八公犬前广场","하치코 광장","ลานฮาจิโกะ"],"横浜赤レンガ倉庫":["横滨红砖仓库","요코하마 아카렌가 창고","โกดังอิฐแดงโยโกฮามะ"],"大さん橋":["大栈桥","오산바시 부두","ท่าเรือโอซังบาชิ"],"山下公園":["山下公园","야마시타 공원","สวนยามาชิตะ"],"新潟駅":["新潟站","니가타역","สถานีนีงาตะ"],"萬代橋":["万代桥","반다이바시 다리","สะพานบันได"],"ピアBandai":["Pier Bandai 市场","피어 반다이","เพียร์บันได"],"朱鷺メッセ":["朱鹭会展中心","도키멧세","โทกิเมสเสะ"],"富山駅":["富山站","도야마역","สถานีโทยามะ"],"富岩運河環水公園":["富岩运河环水公园","후간운하 간스이 공원","สวนคันซุย คลองฟูกัน"],"富山市ガラス美術館":["富山市玻璃美术馆","도야마시 유리미술관","พิพิธภัณฑ์ศิลปะแก้วโทยามะ"],"富山城址公園":["富山城址公园","도야마 성터 공원","สวนปราสาทโทยามะ"],"近江町市場":["近江町市场","오미초 시장","ตลาดโอมิโจ"],"金沢城公園":["金泽城公园","가나자와성 공원","สวนปราสาทคานาซาวะ"],"兼六園":["兼六园","겐로쿠엔","สวนเค็นโรคุเอ็น"],"ひがし茶屋街":["东茶屋街","히가시 차야 거리","ย่านฮิงาชิชายะ"],"福井駅":["福井站","후쿠이역","สถานีฟุกุอิ"],"福井城址":["福井城址","후쿠이 성터","ซากปราสาทฟุกุอิ"],"福井市立郷土歴史博物館":["福井市立乡土历史博物馆","후쿠이 시립 향토역사박물관","พิพิธภัณฑ์ประวัติศาสตร์เมืองฟุกุอิ"],"養浩館庭園":["养浩馆庭园","요코칸 정원","สวนโยโคคัง"],"甲府駅":["甲府站","고후역","สถานีโคฟุ"],"舞鶴城公園":["舞鹤城公园","마이즈루성 공원","สวนปราสาทไมซูรุ"],"甲府市藤村記念館":["甲府市藤村纪念馆","고후시 후지무라 기념관","หออนุสรณ์ฟูจิมูระ โคฟุ"],"武田神社":["武田神社","다케다 신사","ศาลเจ้าทาเคดะ"],"長野駅":["长野站","나가노역","สถานีนางาโนะ"],"善光寺表参道":["善光寺表参道","젠코지 참배길","ถนนสู่วัดเซ็นโคจิ"],"長野県立美術館":["长野县立美术馆","나가노 현립미술관","พิพิธภัณฑ์ศิลปะนางาโนะ"],"高山駅":["高山站","다카야마역","สถานีทาคายามะ"],"宮川朝市":["宫川朝市","미야가와 아침시장","ตลาดเช้ามิยางาวะ"],"高山陣屋":["高山阵屋","다카야마 진야","ทาคายามะจินยะ"],"古い町並":["古街","옛 거리","ย่านเมืองเก่า"],"静岡駅":["静冈站","시즈오카역","สถานีชิซูโอกะ"],"駿府城公園":["骏府城公园","슨푸성 공원","สวนปราสาทซุมปุ"],"静岡市歴史博物館":["静冈市历史博物馆","시즈오카시 역사박물관","พิพิธภัณฑ์ประวัติศาสตร์เมืองชิซูโอกะ"],"青葉シンボルロード":["青叶象征大道","아오바 심볼로드","ถนนอาโอบะซิมโบล"],"名城公園":["名城公园","메이조 공원","สวนเมโจ"],"久屋大通公園":["久屋大通公园","히사야오도리 공원","สวนฮิซายะโอโดริ"],"オアシス21":["绿洲21","오아시스21","โอเอซิส 21"],"熱田神宮":["热田神宫","아쓰타 신궁","ศาลเจ้าอัตสึตะ"],"熱田神宮宝物館":["热田神宫宝物馆","아쓰타 신궁 보물관","หอสมบัติศาลเจ้าอัตสึตะ"],"白鳥庭園":["白鸟庭园","시로토리 정원","สวนชิโรโทริ"],"宮の渡し公園":["宫之渡公园","미야노와타시 공원","สวนมิยะโนะวาตาชิ"],"伊勢市駅":["伊势市站","이세시역","สถานีอิเสะชิ"],"伊勢神宮 外宮":["伊势神宫 外宫","이세 신궁 외궁","ศาลเจ้าอิเสะ (เกกู)"],"猿田彦神社":["猿田彦神社","사루타히코 신사","ศาลเจ้าซารุตะฮิโกะ"],"おかげ横丁":["托福横丁","오카게요코초","โอคาเงะโยโกโจ"],"彦根駅":["彦根站","히코네역","สถานีฮิโกเนะ"],"彦根城":["彦根城","히코네성","ปราสาทฮิโกเนะ"],"玄宮園":["玄宫园","겐큐엔","สวนเก็งคิวเอ็น"],"夢京橋キャッスルロード":["梦京桥城堡大道","유메쿄바시 캐슬로드","ถนนยูเมะเคียวบาชิแคสเซิล"],"渡月橋":["渡月桥","도게쓰교","สะพานโทเก็ตสึเคียว"],"天龍寺":["天龙寺","덴류지","วัดเท็นริวจิ"],"嵯峨野竹林の小径":["嵯峨野竹林小径","사가노 대나무숲길","ทางเดินป่าไผ่ซากาโนะ"],"野宮神社":["野宫神社","노노미야 신사","ศาลเจ้าโนโนมิยะ"],"伏見稲荷駅":["伏见稻荷站","후시미이나리역","สถานีฟูชิมิอินาริ"],"伏見稲荷大社":["伏见稻荷大社","후시미이나리 신사","ศาลเจ้าฟูชิมิอินาริ"],"東福寺":["东福寺","도후쿠지","วัดโทฟุคุจิ"],"三十三間堂":["三十三间堂","산주산겐도","วัดซันจูซังเก็นโด"],"大阪城公園":["大阪城公园","오사카성 공원","สวนปราสาทโอซาก้า"],"大阪歴史博物館":["大阪历史博物馆","오사카 역사박물관","พิพิธภัณฑ์ประวัติศาสตร์โอซาก้า"],"中之島公園":["中之岛公园","나카노시마 공원","สวนนาคาโนชิมะ"],"天王寺駅":["天王寺站","덴노지역","สถานีเทนโนจิ"],"四天王寺":["四天王寺","시텐노지","วัดชิเทนโนจิ"],"天王寺公園":["天王寺公园","덴노지 공원","สวนเทนโนจิ"],"通天閣":["通天阁","쓰텐카쿠","หอคอยสึเท็นคาคุ"],"神戸ハーバーランド":["神户临海乐园","고베 하버랜드","โกเบฮาร์เบอร์แลนด์"],"メリケンパーク":["美利坚公园","메리켄 파크","เมริเคนพาร์ค"],"神戸ポートタワー":["神户港塔","고베 포트타워","โกเบพอร์ตทาวเวอร์"],"南京町":["南京町（中华街）","난킨마치 차이나타운","ไชน่าทาวน์นันคินมาจิ"],"法隆寺駅":["法隆寺站","호류지역","สถานีโฮริวจิ"],"法隆寺":["法隆寺","호류지","วัดโฮริวจิ"],"中宮寺":["中宫寺","주구지","วัดชูงูจิ"],"法起寺":["法起寺","호키지","วัดโฮกิจิ"],"和歌山市駅":["和歌山市站","와카야마시역","สถานีวาคายามะชิ"],"和歌山城":["和歌山城","와카야마성","ปราสาทวาคายามะ"],"紅葉渓庭園":["红叶溪庭园","모미지다니 정원","สวนโมมิจิดานิ"],"和歌山県立近代美術館":["和歌山县立近代美术馆","와카야마 현립 근대미술관","พิพิธภัณฑ์ศิลปะสมัยใหม่วาคายามะ"],"鳥取砂丘ビジターセンター":["鸟取沙丘游客中心","돗토리 사구 방문자센터","ศูนย์นักท่องเที่ยวเนินทรายทตโตริ"],"砂の美術館":["沙之美术馆","모래 미술관","พิพิธภัณฑ์ทราย"],"砂丘センター見晴らしの丘":["沙丘中心观景之丘","사구센터 전망언덕","จุดชมวิวเนินทรายทตโตริ"],"松江城":["松江城","마쓰에성","ปราสาทมัตสึเอะ"],"塩見縄手":["盐见绳手","시오미나와테 거리","ถนนชิโอมินาวาเตะ"],"小泉八雲記念館":["小泉八云纪念馆","고이즈미 야쿠모 기념관","พิพิธภัณฑ์โคอิซูมิ ยาคุโมะ"],"島根県立美術館":["岛根县立美术馆","시마네 현립미술관","พิพิธภัณฑ์ศิลปะชิมาเนะ"],"岡山駅":["冈山站","오카야마역","สถานีโอคายามะ"],"岡山城":["冈山城","오카야마성","ปราสาทโอคายามะ"],"岡山県立美術館":["冈山县立美术馆","오카야마 현립미술관","พิพิธภัณฑ์ศิลปะโอคายามะ"],"山口駅":["山口站","야마구치역","สถานียามากูจิ"],"山口サビエル記念聖堂":["山口沙勿略纪念圣堂","야마구치 하비에르 기념성당","โบสถ์อนุสรณ์เซเวียร์ ยามากูจิ"],"山口県立美術館":["山口县立美术馆","야마구치 현립미술관","พิพิธภัณฑ์ศิลปะยามากูจิ"],"湯田温泉":["汤田温泉","유다 온천","ยูดะออนเซ็น"],"徳島駅":["德岛站","도쿠시마역","สถานีโทคุชิมะ"],"阿波おどり会館":["阿波舞会馆","아와오도리 회관","หอแสดงอาวะโอโดริ"],"眉山ロープウェイ":["眉山缆车","비잔 로프웨이","กระเช้าบิซัง"],"新町川水際公園":["新町川水际公园","신마치가와 수변공원","สวนริมน้ำชินมาจิกาวะ"],"栗林公園":["栗林公园","리쓰린 공원","สวนริตสึริน"],"高松丸亀町商店街":["高松丸龟町商店街","다카마쓰 마루가메마치 상점가","ย่านการค้ามารุกาเมะมาจิ ทาคามัตสึ"],"玉藻公園":["玉藻公园","다마모 공원","สวนทามาโมะ"],"サンポート高松":["高松港区 Sunport","선포트 다카마쓰","ซันพอร์ตทาคามัตสึ"],"松山城":["松山城","마쓰야마성","ปราสาทมัตสึยามะ"],"ロープウェー街":["缆车街","로프웨이 거리","ถนนกระเช้าลอยฟ้า"],"坊っちゃんカラクリ時計":["少爷机关钟","봇짱 카라쿠리 시계","นาฬิกากลบ็อตจัง"],"高知駅":["高知站","고치역","สถานีโคจิ"],"高知城":["高知城","고치성","ปราสาทโคจิ"],"ひろめ市場":["弘人市场","히로메 시장","ตลาดฮิโรเมะ"],"はりまや橋":["播磨屋桥","하리마야바시 다리","สะพานฮาริมายะ"],"大濠公園":["大濠公园","오호리 공원","สวนโอโฮริ"],"福岡市美術館":["福冈市美术馆","후쿠오카시 미술관","พิพิธภัณฑ์ศิลปะฟุกุโอกะ"],"福岡城跡":["福冈城遗址","후쿠오카 성터","ซากปราสาทฟุกุโอกะ"],"天神":["天神","덴진","เท็นจิน"],"太宰府駅":["太宰府站","다자이후역","สถานีดาไซฟุ"],"太宰府天満宮参道":["太宰府天满宫参道","다자이후 덴만구 참배길","ถนนสู่ศาลเจ้าดาไซฟุเท็นมังกู"],"九州国立博物館":["九州国立博物馆","규슈 국립박물관","พิพิธภัณฑ์แห่งชาติคิวชู"],"佐賀駅":["佐贺站","사가역","สถานีซากะ"],"佐賀城本丸歴史館":["佐贺城本丸历史馆","사가성 혼마루 역사관","พิพิธภัณฑ์ปราสาทซากะ"],"佐賀県立博物館":["佐贺县立博物馆","사가 현립박물관","พิพิธภัณฑ์จังหวัดซากะ"],"徴古館":["征古馆","조코칸","พิพิธภัณฑ์โชโคคัง"],"平和公園":["和平公园","평화공원","สวนสันติภาพ"],"長崎原爆資料館":["长崎原爆资料馆","나가사키 원폭자료관","พิพิธภัณฑ์ระเบิดปรมาณูนางาซากิ"],"原爆落下中心地公園":["原爆中心地公园","원폭 낙하 중심지 공원","สวนจุดศูนย์กลางระเบิดปรมาณู"],"浦上天主堂":["浦上天主堂","우라카미 성당","โบสถ์อุราคามิ"],"桜の馬場 城彩苑":["樱之马场 城彩苑","사쿠라노바바 조사이엔","ซากุระโนะบาบะ โจไซเอ็น"],"下通アーケード":["下通拱廊商店街","시모토리 아케이드","ถนนการค้าชิโมโทริ"],"水前寺成趣園":["水前寺成趣园","스이젠지 조주엔","สวนซุยเซ็นจิโจจูเอ็น"],"別府駅":["别府站","벳푸역","สถานีเบปปุ"],"竹瓦温泉":["竹瓦温泉","다케가와라 온천","ทาเคกาวาระออนเซ็น"],"別府タワー":["别府塔","벳푸 타워","เบปปุทาวเวอร์"],"別府公園":["别府公园","벳푸 공원","สวนเบปปุ"],"青島駅":["青岛站（宫崎）","아오시마역","สถานีอาโอชิมะ"],"青島ビーチ":["青岛海滩（宫崎）","아오시마 해변","หาดอาโอชิมะ"],"青島神社":["青岛神社","아오시마 신사","ศาลเจ้าอาโอชิมะ"],"宮交ボタニックガーデン青島":["宫交植物园青岛","미야코 보타닉가든 아오시마","สวนพฤกษศาสตร์อาโอชิมะ"],"鹿児島中央駅":["鹿儿岛中央站","가고시마추오역","สถานีคาโงชิมะชูโอ"],"天文館":["天文馆","덴몬칸","เท็นมงคัง"],"城山展望台":["城山观景台","시로야마 전망대","จุดชมวิวชิโรยามะ"],"かごしま水族館":["鹿儿岛水族馆","가고시마 수족관","พิพิธภัณฑ์สัตว์น้ำคาโงชิมะ"],"国際通り":["国际通","국제거리","ถนนโคคุไซโดริ"],"第一牧志公設市場":["第一牧志公设市场","제1 마키시 공설시장","ตลาดสาธารณะมากิชิ"],"壺屋やちむん通り":["壶屋陶器街","쓰보야 야치문 거리","ถนนเครื่องปั้นดินเผาสึโบยะ"],"福州園":["福州园","후쿠슈엔","สวนฟุกุชูเอ็น"],"首里駅":["首里站","슈리역","สถานีชูริ"],"玉陵":["玉陵","다마우둔","สุสานทามาอุดุน"],"金城町石畳道":["金城町石板路","긴조초 돌길","ถนนหินคินโจ"],"東北":["东北","도호쿠","โทโฮกุ"],"関東":["关东","간토","คันโต"],"北陸・甲信越":["北陆·甲信越","호쿠리쿠·고신에쓰","โฮคุริคุและโคชินเอ็ตสึ"],"東海":["东海","도카이","โทไค"],"関西":["关西","간사이","คันไซ"],"中国":["中国地方","주고쿠","ชูโงกุ"],"四国":["四国","시코쿠","ชิโกกุ"],"九州":["九州","규슈","คิวชู"],"沖縄":["冲绳","오키나와","โอกินาว่า"]}
+"""#
+        return (try? JSONDecoder().decode([String: [String]].self, from: Data(json.utf8))) ?? [:]
+    }()
+    // Course id -> [zh label, zh area, ko label, ko area, th label, th area]
+    private static let courses: [String: [String]] = {
+        let json = #"""
+{"sapporo":["札幌·大通","札幌市中心","삿포로·오도리","삿포로 중심부","ซัปโปโร·โอโดริ","ใจกลางซัปโปโร"],"hakodate":["函馆·港口与坡道","函馆元町","하코다테·항구와 언덕길","하코다테 모토마치","ฮาโกดาเตะ·ท่าเรือและเนินถนน","โมโตมาจิ ฮาโกดาเตะ"],"aomori-city":["青森·港口与睡魔祭","青森站周边","아오모리·항구와 네부타","아오모리역 주변","อาโอโมริ·ท่าเรือและเนบุตะ","รอบสถานีอาโอโมริ"],"morioka":["盛冈·城迹与街巷漫步","盛冈市中心","모리오카·성터와 거리 산책","모리오카 중심부","โมริโอกะ·ซากปราสาทและเดินชมเมือง","ใจกลางโมริโอกะ"],"sendai":["仙台·青叶山与市区","仙台市中心","센다이·아오바산과 시내","센다이 중심부","เซนได·เขาอาโอบะและตัวเมือง","ใจกลางเซนได"],"akita-city":["秋田·千秋公园","秋田站周边","아키타·센슈 공원","아키타역 주변","อากิตะ·สวนเซ็นชู","รอบสถานีอากิตะ"],"yamagata-city":["山形·城迹与文翔馆","山形市中心","야마가타·성터와 분쇼칸","야마가타 중심부","ยามากาตะ·ซากปราสาทและบุนโชคัง","ใจกลางยามากาตะ"],"aizu":["会津·鹤城","会津若松","아이즈·쓰루가성","아이즈와카마쓰","ไอสึ·ปราสาทสึรุกะ","ไอสึวากามัตสึ"],"mito":["水户·偕乐园","水户市中心","미토·가이라쿠엔","미토 중심부","มิโตะ·สวนไคราคุเอ็น","ใจกลางมิโตะ"],"nikko":["日光·神社与寺院","日光社寺周边","닛코·신사와 사찰","닛코 신사·사찰 주변","นิกโก·ศาลเจ้าและวัด","รอบศาลเจ้าและวัดนิกโก"],"kusatsu":["草津·温泉街","草津温泉","구사쓰·온천 거리","구사쓰 온천","คุซัตสึ·ย่านออนเซ็น","คุซัตสึออนเซ็น"],"kawagoe":["川越·小江户","川越市中心","가와고에·작은 에도","가와고에 중심부","คาวาโกเอะ·เอโดะน้อย","ใจกลางคาวาโกเอะ"],"narita":["成田·参道与公园","成田山周边","나리타·참배길과 공원","나리타산 주변","นาริตะ·ถนนสู่วัดและสวน","รอบวัดนาริตะซัง"],"shibuya":["涩谷·原宿","原宿·涩谷","시부야·하라주쿠","하라주쿠·시부야","ชิบูย่า·ฮาราจูกุ","ฮาราจูกุ·ชิบูย่า"],"yokohama":["横滨·港口漫步","港未来","요코하마·항구 산책","미나토미라이","โยโกฮามะ·เดินเล่นท่าเรือ","มินาโตะมิไร"],"niigata-city":["新潟·港口与信浓川","新潟市中心","니가타·항구와 시나노강","니가타 중심부","นีงาตะ·ท่าเรือและแม่น้ำชินาโนะ","ใจกลางนีงาตะ"],"toyama-city":["富山·水畔与玻璃艺术","富山市中心","도야마·물가와 유리공예","도야마 중심부","โทยามะ·ริมน้ำและศิลปะแก้ว","ใจกลางโทยามะ"],"kanazawa":["金泽·庭园与茶屋街","金泽市中心","가나자와·정원과 찻집 거리","가나자와 중심부","คานาซาวะ·สวนและย่านโรงน้ำชา","ใจกลางคานาซาวะ"],"fukui-city":["福井·城迹与庭园","福井市中心","후쿠이·성터와 정원","후쿠이 중심부","ฟุกุอิ·ซากปราสาทและสวน","ใจกลางฟุกุอิ"],"kofu":["甲府·城迹与神社","甲府市中心","고후·성터와 신사","고후 중심부","โคฟุ·ซากปราสาทและศาลเจ้า","ใจกลางโคฟุ"],"nagano-city":["长野·善光寺","长野市中心","나가노·젠코지","나가노시 중심부","นางาโนะ·วัดเซ็นโคจิ","ใจกลางเมืองนางาโนะ"],"takayama":["高山·古街","飞驒高山","다카야마·옛 거리","히다 다카야마","ทาคายามะ·ย่านเมืองเก่า","ฮิดะทาคายามะ"],"shizuoka-city":["静冈·骏府之城","静冈市中心","시즈오카·슨푸 거리","시즈오카 중심부","ชิซูโอกะ·เมืองซุมปุ","ใจกลางชิซูโอกะ"],"nagoya-castle":["名古屋·城堡与荣","名古屋城周边","나고야·성과 사카에","나고야성 주변","นาโกย่า·ปราสาทและซาคาเอะ","รอบปราสาทนาโกย่า"],"nagoya-atsuta":["名古屋·热田的历史","热田神宫周边","나고야·아쓰타의 역사","아쓰타 신궁 주변","นาโกย่า·ประวัติศาสตร์อัตสึตะ","รอบศาลเจ้าอัตสึตะ"],"ise":["伊势·神宫与门前町","伊势","이세·신궁과 참배길 마을","이세","อิเสะ·ศาลเจ้าและย่านหน้าวัด","อิเสะ"],"hikone":["彦根·城下町","彦根城周边","히코네·성 아래 마을","히코네성 주변","ฮิโกเนะ·เมืองปราสาท","รอบปราสาทฮิโกเนะ"],"arashiyama":["京都·岚山","岚山","교토·아라시야마","아라시야마","เกียวโต·อาราชิยามะ","อาราชิยามะ"],"fushimi":["京都·伏见与东山","伏见稻荷","교토·후시미와 히가시야마","후시미이나리","เกียวโต·ฟูชิมิและฮิงาชิยามะ","ฟูชิมิอินาริ"],"osaka-castle":["大阪·城堡与中之岛","大阪城周边","오사카·성과 나카노시마","오사카성 주변","โอซาก้า·ปราสาทและนาคาโนชิมะ","รอบปราสาทโอซาก้า"],"shinsekai":["大阪·新世界与天王寺","天王寺·新世界","오사카·신세카이와 덴노지","덴노지·신세카이","โอซาก้า·ชินเซไกและเทนโนจิ","เทนโนจิ·ชินเซไก"],"kobe":["神户·港口与街区","神户港周边","고베·항구와 거리","고베항 주변","โกเบ·ท่าเรือและตัวเมือง","รอบท่าเรือโกเบ"],"ikaruga":["奈良·斑鸠","斑鸠","나라·이카루가","이카루가","นารา·อิคารุงะ","อิคารุงะ"],"wakayama-city":["和歌山·城堡与街区","和歌山城周边","와카야마·성과 거리","와카야마성 주변","วาคายามะ·ปราสาทและตัวเมือง","รอบปราสาทวาคายามะ"],"tottori-dunes":["鸟取·沙丘","鸟取沙丘","돗토리·사구","돗토리 사구","ทตโตริ·เนินทราย","เนินทรายทตโตริ"],"matsue":["松江·城堡与湖","松江市中心","마쓰에·성과 호수","마쓰에 중심부","มัตสึเอะ·ปราสาทและทะเลสาบ","ใจกลางมัตสึเอะ"],"okayama-city":["冈山·后乐园","冈山市中心","오카야마·고라쿠엔","오카야마 중심부","โอคายามะ·สวนโคราคุเอ็น","ใจกลางโอคายามะ"],"yamaguchi-city":["山口·文化与汤田","山口市中心","야마구치·문화와 유다","야마구치시 중심부","ยามากูจิ·วัฒนธรรมและยูดะ","ใจกลางเมืองยามากูจิ"],"tokushima-city":["德岛·阿波舞","德岛市中心","도쿠시마·아와오도리","도쿠시마 중심부","โทคุชิมะ·ระบำอาวะโอโดริ","ใจกลางโทคุชิมะ"],"takamatsu":["高松·庭园与港口","高松市中心","다카마쓰·정원과 항구","다카마쓰 중심부","ทาคามัตสึ·สวนและท่าเรือ","ใจกลางทาคามัตสึ"],"matsuyama":["松山·城堡与道后","松山市中心","마쓰야마·성과 도고","마쓰야마 중심부","มัตสึยามะ·ปราสาทและโดโกะ","ใจกลางมัตสึยามะ"],"kochi-city":["高知·城堡与市场","高知市中心","고치·성과 시장","고치 중심부","โคจิ·ปราสาทและตลาด","ใจกลางโคจิ"],"fukuoka-city":["福冈·大濠与天神","福冈市中心","후쿠오카·오호리와 덴진","후쿠오카 중심부","ฟุกุโอกะ·โอโฮริและเท็นจิน","ใจกลางฟุกุโอกะ"],"dazaifu":["福冈·太宰府","太宰府","후쿠오카·다자이후","다자이후","ฟุกุโอกะ·ดาไซฟุ","ดาไซฟุ"],"saga-city":["佐贺·城下町","佐贺市中心","사가·성 아래 마을","사가 중심부","ซากะ·เมืองปราสาท","ใจกลางซากะ"],"nagasaki-city":["长崎·和平之旅","长崎·浦上","나가사키·평화 순례","나가사키·우라카미","นางาซากิ·เส้นทางสันติภาพ","นางาซากิ·อุราคามิ"],"kumamoto-city":["熊本·城堡与庭园","熊本市中心","구마모토·성과 정원","구마모토 중심부","คุมาโมโตะ·ปราสาทและสวน","ใจกลางคุมาโมโตะ"],"beppu":["别府·温泉街","别府市中心","벳푸·온천 거리","벳푸 중심부","เบปปุ·ย่านออนเซ็น","ใจกลางเบปปุ"],"aoshima":["宫崎·青岛","青岛（宫崎）","미야자키·아오시마","아오시마","มิยาซากิ·อาโอชิมะ","อาโอชิมะ"],"kagoshima-city":["鹿儿岛·城山与海湾","鹿儿岛市中心","가고시마·시로야마와 만","가고시마 중심부","คาโงชิมะ·ชิโรยามะและอ่าว","ใจกลางคาโงชิมะ"],"naha":["冲绳·那霸街区","那霸市中心","오키나와·나하 거리","나하 중심부","โอกินาว่า·เมืองนาฮะ","ใจกลางนาฮะ"],"shuri":["冲绳·首里的历史","那霸·首里","오키나와·슈리의 역사","나하·슈리","โอกินาว่า·ประวัติศาสตร์ชูริ","นาฮะ·ชูริ"]}
+"""#
+        return (try? JSONDecoder().decode([String: [String]].self, from: Data(json.utf8))) ?? [:]
+    }()
+    private static func column(_ language: GuideLanguage) -> Int? {
+        switch language {
+        case .zh, .zht: return 0
+        case .ko: return 1
+        case .th: return 2
+        default: return nil
+        }
+    }
+    static func native(_ japanese: String, _ language: GuideLanguage) -> String? {
+        if language == .ja { return japanese }
+        guard let column = column(language), let row = names[japanese], row.count == 3 else { return nil }
+        return VisitorCopy.show(row[column], language: language)
+    }
+    static func course(_ id: String, area: Bool, _ language: GuideLanguage) -> String? {
+        guard let column = column(language), let row = courses[id], row.count == 6 else { return nil }
+        return VisitorCopy.show(row[column * 2 + (area ? 1 : 0)], language: language)
+    }
+    /// Best available name of one Japanese place in the selected language.
+    static func text(_ japanese: String, english: String, _ language: GuideLanguage) -> String {
+        if let name = native(japanese, language) { return name }
+        if language == .en { return english }
+        return WikiPlaceNames.shared.title(areaTitles[japanese] ?? japanese, language) ?? english
+    }
+
+    static let areaTitles: [String: String] = {
+        let json = #"""
+{"京都市伏見区":"伏見区","京都市東山区":"東山区 (京都市)","京都市右京区":"右京区","京都市北区":"北区 (京都市)","京都市左京区":"左京区","大阪市中央区":"中央区 (大阪市)","大阪市浪速区":"浪速区","大阪市此花区":"此花区","大阪市港区":"港区 (大阪市)","台東区浅草":"浅草","墨田区押上":"押上","港区芝公園":"芝公園 (東京都港区)","江東区豊洲":"豊洲","渋谷区原宿":"原宿","中央区築地":"築地","廿日市市宮島":"厳島","白川村":"白川村 (岐阜県)","草津町":"草津町","高野町":"高野町","東北":"東北地方","関東":"関東地方","東海":"東海地方","関西":"近畿地方","中国":"中国地方","沖縄":"沖縄県"}
+"""#
+        return (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+    }()
+    /// Articles that together match the listed attraction.
+    static let spotTitles: [String: String] = {
+        let json = #"""
+{"odori":"大通公園|札幌市時計台","hakodateyama":"函館山","noboribetsu":"登別温泉","shiretoko":"知床五湖","yamadera":"立石寺","teamlab":"チームラボ","shibuya":"渋谷スクランブル交差点","meiji":"明治神宮|竹下通り","ueno":"上野恩賜公園","kamakura":"鎌倉大仏|鶴岡八幡宮","kamakurakoko":"鎌倉高校前駅","kenrokuen":"兼六園|金沢21世紀美術館","atami":"熱海市","ginkakuji":"慈照寺|哲学の道","nara":"奈良公園|東大寺","shinsekai":"新世界 (大阪)|通天閣","nachi":"那智滝|熊野那智大社","peacepark":"原爆ドーム|広島平和記念公園","akiyoshi":"秋芳洞|秋吉台","nagasaki":"グラバー園|稲佐山","shurijo":"首里城"}
+"""#
+        return (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+    }()
+    /// Articles about the wider place only; the English name is kept next to them.
+    static let widerTitles: [String: String] = {
+        let json = #"""
+{"kakunodate":"角館町","oishi":"河口湖","chureito":"新倉富士浅間神社","takayama":"高山市","kawagoe":"川越市","gion":"祇園","arashiyama":"嵐山","dotonbori":"道頓堀","kobe":"神戸市","koyasan":"高野山","ise":"伊勢神宮","aso":"阿蘇山","miyako":"宮古島","yatai":"中洲","beppu":"別府温泉","yufuin":"由布院温泉","kabira":"石垣島","katsurahama":"桂浜","kurobe":"黒部峡谷鉄道","kusatsu":"草津温泉"}
+"""#
+        return (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+    }()
+    static let airportTitles: [String: String] = {
+        let json = #"""
+{"nrt":"成田国際空港","hnd":"東京国際空港","kix":"関西国際空港","itm":"大阪国際空港","ngo":"中部国際空港","cts":"新千歳空港","fuk":"福岡空港","oka":"那覇空港","sdj":"仙台空港","hkd":"函館空港","kij":"新潟空港","kmq":"小松飛行場","ukb":"神戸空港","okj":"岡山桃太郎空港","hij":"広島空港","tak":"高松空港","myj":"松山空港","ngs":"長崎空港","kmj":"熊本空港","koj":"鹿児島空港"}
+"""#
+        return (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+    }()
+
+    static func placeName(_ place: TripPlace, _ language: GuideLanguage) -> String {
+        if language == .ja { return place.nameJa }
+        if place.id.hasPrefix("custom-") {
+            return native(place.nameJa, language)
+                ?? WikiPlaceNames.shared.title(place.nameJa, language) ?? place.nameJa
+        }
+        if let name = native(place.nameJa, language) { return name }
+        if language == .en { return place.nameEn }
+        let book = WikiPlaceNames.shared
+        if let article = airportTitles[place.id] {
+            guard let title = book.title(article, language) else { return place.nameEn }
+            return title + " (" + place.id.uppercased() + ")"
+        }
+        if let article = widerTitles[place.id] {
+            guard usesOtherScript(language), let title = book.title(article, language) else { return place.nameEn }
+            return title + " (" + place.nameEn + ")"
+        }
+        let articles = (spotTitles[place.id] ?? place.wiki).components(separatedBy: "|")
+        let titles = articles.compactMap { book.title($0, language) }
+        guard titles.count == articles.count else { return place.nameEn }
+        return titles.joined(separator: " · ")
+    }
+
+    static func areaName(_ place: TripPlace, _ language: GuideLanguage) -> String {
+        if language == .ja { return place.areaJa }
+        let custom = place.id.hasPrefix("custom-")
+        if language == .en && !custom { return place.areaEn }
+        let parts = place.areaJa.components(separatedBy: " ").filter { !$0.isEmpty }
+        let translated = parts.map { part -> String? in
+            native(part, language) ?? WikiPlaceNames.shared.title(areaTitles[part] ?? part, language)
+        }
+        if custom {
+            return zip(parts, translated).map { $1 ?? $0 }.joined(separator: " ")
+        }
+        let known = translated.compactMap { $0 }
+        guard known.count == parts.count else { return place.areaEn }
+        switch language {
+        case .zh, .zht, .ko: return known.joined(separator: " ")
+        default: return Array(known.reversed()).joined(separator: ", ")
+        }
+    }
+
+    /// Languages whose readers cannot be expected to read the Latin alphabet.
+    private static func usesOtherScript(_ language: GuideLanguage) -> Bool {
+        switch language {
+        case .ru, .uk, .mn, .ar, .he, .el, .hi, .ne, .bn, .ur, .si, .my, .km: return true
+        default: return false
+        }
+    }
+
+    static var allTitles: [String] {
+        var titles = Array(airportTitles.values) + Array(widerTitles.values)
+        for spot in TripCatalog.spots {
+            if widerTitles[spot.id] == nil {
+                titles += (spotTitles[spot.id] ?? spot.wiki).components(separatedBy: "|")
+            }
+            titles += spot.areaJa.components(separatedBy: " ").map { areaTitles[$0] ?? $0 }
+        }
+        titles += NationwideRoutes.prefectures.map { $0.ja }
+        titles += NationwideRoutes.regions.map { areaTitles[$0.japanese] ?? $0.japanese }
+        titles += Array(NationwideRoutes.japanesePlaces.values)
+        return Array(Set(titles)).sorted()
+    }
+}
+
+/// Place names in the visitor's language, taken from the language links of the
+/// Japanese Wikipedia and kept on the device.
+private final class WikiPlaceNames: ObservableObject, @unchecked Sendable {
+    static let shared = WikiPlaceNames()
+    @Published private var revision = 0
+    private let lock = NSLock()
+    private var tables: [String: [String: String]] = [:]
+    private var pending: Set<String> = []
+    private static let storageKey = "japanDay.placeNames.v1."
+
+    private struct Response: Decodable {
+        struct Query: Decodable {
+            let normalized: [Rename]?
+            let redirects: [Rename]?
+            let pages: [Page]?
+        }
+        struct Rename: Decodable { let from: String; let to: String }
+        struct Page: Decodable { let title: String; let langlinks: [LangLink]? }
+        struct LangLink: Decodable { let lang: String; let title: String }
+        let query: Query?
+    }
+
+    func title(_ japanese: String, _ language: GuideLanguage) -> String? {
+        guard let value = table(language)[japanese], !value.isEmpty else { return nil }
+        return value
+    }
+
+    // An empty value means "looked up, no article in this language".
+    private func table(_ language: GuideLanguage) -> [String: String] {
+        lock.lock()
+        defer { lock.unlock() }
+        if let table = tables[language.rawValue] { return table }
+        let saved = UserDefaults.standard.dictionary(forKey: Self.storageKey + language.rawValue) as? [String: String] ?? [:]
+        tables[language.rawValue] = saved
+        return saved
+    }
+
+    private func store(_ values: [String: String], _ language: GuideLanguage) {
+        lock.lock()
+        defer { lock.unlock() }
+        let merged = (tables[language.rawValue] ?? [:]).merging(values) { _, new in new }
+        tables[language.rawValue] = merged
+        UserDefaults.standard.set(merged, forKey: Self.storageKey + language.rawValue)
+    }
+
+    /// Names of all listed places. Only needed for languages without bundled names.
+    @MainActor
+    func loadCatalog(_ language: GuideLanguage) async {
+        switch language {
+        case .ja, .en, .zh, .zht, .ko, .th: return
+        default: await load(PlaceNameBook.allTitles, language)
+        }
+    }
+
+    @MainActor
+    func load(_ titles: [String], _ language: GuideLanguage) async {
+        guard language != .ja else { return }
+        let known = table(language)
+        let wanted = Array(Set(titles)).filter {
+            !$0.isEmpty && !$0.contains("|") && known[$0] == nil && !pending.contains(language.rawValue + $0)
+        }.sorted()
+        guard !wanted.isEmpty else { return }
+        let keys = wanted.map { language.rawValue + $0 }
+        pending.formUnion(keys)
+        defer { pending.subtract(keys) }
+        var start = 0
+        while start < wanted.count {
+            let part = Array(wanted[start..<min(start + 50, wanted.count)])
+            start += 50
+            var values = await fetch(part, language)
+            for wait in [2, 6] where values == nil && !Task.isCancelled {
+                try? await Task.sleep(nanoseconds: UInt64(wait) * 1_000_000_000)
+                values = await fetch(part, language)
+            }
+            guard let values else { continue }
+            store(values, language)
+            revision += 1
+        }
+    }
+
+    private func fetch(_ titles: [String], _ language: GuideLanguage) async -> [String: String]? {
+        let code = TripWiki.wikiCode(language)
+        var parts = URLComponents(string: "https://ja.wikipedia.org/w/api.php")
+        parts?.queryItems = [
+            URLQueryItem(name: "action", value: "query"),
+            URLQueryItem(name: "format", value: "json"),
+            URLQueryItem(name: "formatversion", value: "2"),
+            URLQueryItem(name: "redirects", value: "1"),
+            URLQueryItem(name: "prop", value: "langlinks"),
+            URLQueryItem(name: "lllang", value: code),
+            URLQueryItem(name: "lllimit", value: "max"),
+            URLQueryItem(name: "titles", value: titles.joined(separator: "|"))
+        ]
+        guard let url = parts?.url else { return nil }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        request.setValue("JapanDayPlanner/1.1 (iOS travel planner)", forHTTPHeaderField: "User-Agent")
+        guard let result = try? await URLSession.shared.data(for: request),
+              let http = result.1 as? HTTPURLResponse, http.statusCode == 200,
+              let query = (try? JSONDecoder().decode(Response.self, from: result.0))?.query else { return nil }
+        var renamed: [String: String] = [:]
+        for item in (query.normalized ?? []) + (query.redirects ?? []) { renamed[item.from] = item.to }
+        var found: [String: String] = [:]
+        for page in query.pages ?? [] {
+            if let link = page.langlinks?.first(where: { $0.lang == code }) { found[page.title] = link.title }
+        }
+        var values: [String: String] = [:]
+        for title in titles {
+            var current = title
+            for _ in 0..<3 {
+                guard let next = renamed[current] else { break }
+                current = next
+            }
+            values[title] = Self.clean(found[current] ?? "", language)
+        }
+        return values
+    }
+
+    // "Minato, Tokyo" and "Minato (Tokyo)" are shown simply as "Minato".
+    private static func clean(_ title: String, _ language: GuideLanguage) -> String {
+        var value = title
+        for mark in [" (", "（", ", "] {
+            if let range = value.range(of: mark), range.lowerBound > value.startIndex {
+                value = String(value[..<range.lowerBound])
+            }
+        }
+        return ChineseScript.match(value, language)
+    }
+}
+
+/// Chinese Wikipedia mixes both scripts in one article.
+private enum ChineseScript {
+    static func match(_ value: String, _ language: GuideLanguage) -> String {
+        switch language {
+        case .zh: return value.applyingTransform(StringTransform(rawValue: "Hant-Hans"), reverse: false) ?? value
+        case .zht: return value.applyingTransform(StringTransform(rawValue: "Hans-Hant"), reverse: false) ?? value
+        default: return value
+        }
+    }
+}
+
+// Trip planner and home labels for the languages outside the five-column tables.
+private enum VisitorPlannerCopy {
+    private static let values: [String: [String: String]] = {
+        let json = #"""
+{"fr":{"open":"Planifier mon voyage au Japon","tagline":"Selon vos envies de visite","start":"Toucher pour commencer","entryNote":"Ajoutez les sites à voir : nous organisons l'ordre et chaque journée. Environ 100 sites populaires avec photos.","intro":"Renseignez ① aéroports ② durée ③ sites, puis touchez « Créer l'itinéraire ».","arrival":"① Aéroport d'arrivée","sameReturn":"Repartir du même aéroport","departure":"Aéroport de départ","days":"② Durée du voyage","nightsDays":"%d nuits, %d jours","places":"③ Sites à visiter (autant que vous voulez)","searchHint":"Nom d'un site (ex. Fushimi Inari)","search":"Chercher","results":"Résultats (toucher pour ajouter)","notFound":"Rien trouvé au Japon. Essayez un autre nom.","browse":"Choisir des sites en photos (environ 100)","browseNote":"Sites populaires, souvent partagés sur les réseaux. Choisissez une région pour voir les photos.","regions":"Choisir une région","spotsCount":"%d sites","add":"Ajouter au voyage","added":"Ajouté (retirer)","typical":"Durée de visite : environ %@ h","wiki":"Photo et texte : Wikipédia (voir la source)","mapPlace":"Voir sur la carte","selected":"Vos sites","make":"Créer l'itinéraire","needPlace":"Ajoutez au moins un site.","resultTitle":"Itinéraire conseillé","day":"Jour %d","arrive":"Arrivée","depart":"Vol de retour","continued":" (suite)","stay":"Dormir près de","free":"Journée libre","freeHint":"Pour flâner, faire des achats ou en cas de mauvais temps.","modeFlight":"Vol intérieur","modeRail":"Shinkansen ou train express","modeLocal":"Train ou bus","modeShort":"À pied ou en taxi","route":"Voir le trajet et la durée sur la carte","map":"Carte","skipped":"Non inclus : pas assez de jours","skippedHint":"Ajoutez des jours ou retirez un autre site.","tooShort":"Pas assez de jours pour visiter. Ajoutez des jours.","note":"Ordre et jours donnés à titre indicatif. Vérifiez les trajets sur la carte.","summary":"Parcours de %d sites","remove":"Retirer","nearOpen":"Sites et restaurants à proximité","nearTagline":"Recherche selon votre position","nearNote":"Trouvez des sites, des événements et des spécialités comme les ramen et les sushis près de vous.","popularAreas":"Zones populaires","resume":"Reprendre l'itinéraire enregistré","loading":"Chargement…"},"de":{"open":"Japanreise automatisch planen","tagline":"Nach Ihren Wunschzielen","start":"Tippen zum Starten","entryNote":"Sehenswürdigkeiten eingeben – wir planen Reihenfolge und Tage. Rund 100 beliebte Orte mit Fotos.","intro":"Geben Sie ① Flughäfen ② Reisedauer ③ Ziele ein und tippen Sie auf „Reiseplan erstellen“.","arrival":"① Ankunftsflughafen","sameReturn":"Rückflug vom selben Flughafen","departure":"Abflughafen","days":"② Reisedauer","nightsDays":"%d Nächte, %d Tage","places":"③ Gewünschte Sehenswürdigkeiten (beliebig viele)","searchHint":"Ort eingeben (z. B. Fushimi Inari)","search":"Suchen","results":"Ergebnisse (zum Hinzufügen tippen)","notFound":"In Japan nichts gefunden. Versuchen Sie einen anderen Namen.","browse":"Orte mit Fotos entdecken (etwa 100)","browseNote":"Beliebte Orte aus sozialen Medien. Wählen Sie eine Region, um Fotos zu sehen.","regions":"Region wählen","spotsCount":"%d Orte","add":"Zur Reise hinzufügen","added":"Hinzugefügt (entfernen)","typical":"Besuchsdauer: etwa %@ Std.","wiki":"Foto und Text: Wikipedia (Quelle ansehen)","mapPlace":"Auf der Karte ansehen","selected":"Ihre Ziele","make":"Reiseplan erstellen","needPlace":"Fügen Sie mindestens ein Ziel hinzu.","resultTitle":"Empfohlener Reiseplan","day":"Tag %d","arrive":"Ankunft","depart":"Rückflug","continued":" (Fortsetzung)","stay":"Übernachtung bei","free":"Freier Tag","freeHint":"Für Ausflüge, Einkäufe oder schlechtes Wetter.","modeFlight":"Inlandsflug","modeRail":"Shinkansen oder Expresszug","modeLocal":"Zug oder Bus","modeShort":"Zu Fuß oder Taxi","route":"Route und Fahrzeit auf der Karte","map":"Karte","skipped":"Nicht enthalten: zu wenige Tage","skippedHint":"Fügen Sie Tage hinzu oder entfernen Sie ein anderes Ziel.","tooShort":"Zu wenige Tage für Besichtigungen. Bitte Tage hinzufügen.","note":"Reihenfolge und Tage sind Richtwerte. Prüfen Sie Fahrzeiten auf der Karte.","summary":"Route mit %d Orten","remove":"Entfernen","nearOpen":"Sehenswertes und Essen in der Nähe","nearTagline":"Suche nach Ihrem Standort","nearNote":"Finden Sie Sehenswürdigkeiten, Events und Spezialitäten wie Ramen und Sushi in Ihrer Nähe.","popularAreas":"Beliebte Gebiete","resume":"Gespeicherte Route fortsetzen","loading":"Wird geladen…"},"es":{"open":"Planificar mi viaje a Japón","tagline":"Según los lugares que quieras ver","start":"Toca para empezar","entryNote":"Añade los lugares que quieras ver y organizamos el orden y cada día. Unos 100 lugares populares con fotos.","intro":"Completa ① aeropuertos ② duración ③ lugares y toca «Crear itinerario».","arrival":"① Aeropuerto de llegada","sameReturn":"Volver desde el mismo aeropuerto","departure":"Aeropuerto de salida","days":"② Duración del viaje","nightsDays":"%d noches, %d días","places":"③ Lugares que quieres visitar (los que quieras)","searchHint":"Nombre del lugar (ej. Fushimi Inari)","search":"Buscar","results":"Resultados (toca para añadir)","notFound":"No se encontró nada en Japón. Prueba otro nombre.","browse":"Ver lugares con fotos (unos 100)","browseNote":"Lugares populares en redes sociales. Elige una región para ver fotos.","regions":"Elegir región","spotsCount":"%d lugares","add":"Añadir al viaje","added":"Añadido (quitar)","typical":"Visita: unas %@ h","wiki":"Foto y texto: Wikipedia (ver fuente)","mapPlace":"Ver en el mapa","selected":"Tus lugares","make":"Crear itinerario","needPlace":"Añade al menos un lugar.","resultTitle":"Itinerario sugerido","day":"Día %d","arrive":"Llegada","depart":"Vuelo de regreso","continued":" (continuación)","stay":"Alojarse cerca de","free":"Día libre","freeHint":"Para pasear, comprar o si hace mal tiempo.","modeFlight":"Vuelo nacional","modeRail":"Shinkansen o tren exprés","modeLocal":"Tren o autobús","modeShort":"A pie o en taxi","route":"Ver ruta y tiempo en el mapa","map":"Mapa","skipped":"No incluidos: faltan días","skippedHint":"Añade días o quita otro lugar para incluirlos.","tooShort":"No hay tiempo para visitas con estos días. Añade más.","note":"El orden y los días son orientativos. Consulta los tiempos en el mapa.","summary":"Ruta por %d lugares","remove":"Quitar","nearOpen":"Lugares y comida cerca","nearTagline":"Búsqueda según tu ubicación","nearNote":"Encuentra lugares, eventos y platos típicos como ramen y sushi cerca de ti.","popularAreas":"Zonas populares","resume":"Continuar el itinerario guardado","loading":"Cargando…"},"it":{"open":"Pianifica il mio viaggio in Giappone","tagline":"Dai luoghi che vuoi vedere","start":"Tocca per iniziare","entryNote":"Aggiungi i luoghi da vedere: organizziamo ordine e giornate. Circa 100 luoghi famosi con foto.","intro":"Inserisci ① aeroporti ② durata ③ luoghi, poi tocca «Crea itinerario».","arrival":"① Aeroporto di arrivo","sameReturn":"Ritorno dallo stesso aeroporto","departure":"Aeroporto di partenza","days":"② Durata del viaggio","nightsDays":"%d notti, %d giorni","places":"③ Luoghi da visitare (quanti ne vuoi)","searchHint":"Nome del luogo (es. Fushimi Inari)","search":"Cerca","results":"Risultati (tocca per aggiungere)","notFound":"Nessun risultato in Giappone. Prova un altro nome.","browse":"Scegli i luoghi con le foto (circa 100)","browseNote":"Luoghi popolari sui social. Scegli una regione per vedere le foto.","regions":"Scegli una regione","spotsCount":"%d luoghi","add":"Aggiungi al viaggio","added":"Aggiunto (rimuovi)","typical":"Visita: circa %@ ore","wiki":"Foto e testo: Wikipedia (vedi fonte)","mapPlace":"Vedi sulla mappa","selected":"I tuoi luoghi","make":"Crea itinerario","needPlace":"Aggiungi almeno un luogo.","resultTitle":"Itinerario consigliato","day":"Giorno %d","arrive":"Arrivo","depart":"Volo di ritorno","continued":" (segue)","stay":"Pernottamento vicino a","free":"Giornata libera","freeHint":"Per passeggiate, acquisti o in caso di maltempo.","modeFlight":"Volo interno","modeRail":"Shinkansen o treno espresso","modeLocal":"Treno o autobus","modeShort":"A piedi o in taxi","route":"Vedi percorso e tempi sulla mappa","map":"Mappa","skipped":"Esclusi: giorni insufficienti","skippedHint":"Aggiungi giorni o rimuovi un altro luogo.","tooShort":"Troppo pochi giorni per le visite. Aggiungi giorni.","note":"Ordine e giorni sono indicativi. Controlla i tempi sulla mappa.","summary":"Percorso di %d luoghi","remove":"Rimuovi","nearOpen":"Luoghi e cibo nei dintorni","nearTagline":"Ricerca dalla tua posizione","nearNote":"Trova luoghi, eventi e specialità come ramen e sushi vicino a te.","popularAreas":"Zone popolari","resume":"Riprendi l'itinerario salvato","loading":"Caricamento…"},"pt":{"open":"Planejar minha viagem ao Japão","tagline":"A partir dos lugares que você quer ver","start":"Toque para começar","entryNote":"Adicione os lugares que quer ver e nós organizamos a ordem e cada dia. Cerca de 100 lugares populares com fotos.","intro":"Preencha ① aeroportos ② duração ③ lugares e toque em “Criar roteiro”.","arrival":"① Aeroporto de chegada","sameReturn":"Voltar pelo mesmo aeroporto","departure":"Aeroporto de partida","days":"② Duração da viagem","nightsDays":"%d noites, %d dias","places":"③ Lugares que quer visitar (quantos quiser)","searchHint":"Nome do lugar (ex.: Fushimi Inari)","search":"Buscar","results":"Resultados (toque para adicionar)","notFound":"Nada encontrado no Japão. Tente outro nome.","browse":"Ver lugares com fotos (cerca de 100)","browseNote":"Lugares populares nas redes sociais. Escolha uma região para ver as fotos.","regions":"Escolher região","spotsCount":"%d lugares","add":"Adicionar à viagem","added":"Adicionado (remover)","typical":"Visita: cerca de %@ h","wiki":"Foto e texto: Wikipédia (ver fonte)","mapPlace":"Ver no mapa","selected":"Seus lugares","make":"Criar roteiro","needPlace":"Adicione pelo menos um lugar.","resultTitle":"Roteiro sugerido","day":"Dia %d","arrive":"Chegada","depart":"Voo de volta","continued":" (continuação)","stay":"Hospedar-se perto de","free":"Dia livre","freeHint":"Para passeios, compras ou dias de mau tempo.","modeFlight":"Voo doméstico","modeRail":"Shinkansen ou trem expresso","modeLocal":"Trem ou ônibus","modeShort":"A pé ou de táxi","route":"Ver rota e tempo no mapa","map":"Mapa","skipped":"Não incluídos: faltam dias","skippedHint":"Adicione dias ou remova outro lugar.","tooShort":"Poucos dias para passear. Adicione mais dias.","note":"A ordem e os dias são uma referência. Confira os tempos no mapa.","summary":"Rota por %d lugares","remove":"Remover","nearOpen":"Atrações e comida por perto","nearTagline":"Busca pela sua localização","nearNote":"Encontre atrações, eventos e pratos como lámen e sushi perto de você.","popularAreas":"Áreas populares","resume":"Retomar roteiro salvo","loading":"Carregando…"},"nl":{"open":"Mijn Japanreis automatisch plannen","tagline":"Op basis van uw wensen","start":"Tik om te beginnen","entryNote":"Voeg bezienswaardigheden toe; wij plannen de volgorde en de dagen. Ongeveer 100 populaire plekken met foto's.","intro":"Vul ① luchthavens ② reisduur ③ plekken in en tik op ‘Reisplan maken’.","arrival":"① Luchthaven van aankomst","sameReturn":"Terug vanaf dezelfde luchthaven","departure":"Luchthaven van vertrek","days":"② Reisduur","nightsDays":"%d nachten, %d dagen","places":"③ Plekken die u wilt zien (onbeperkt)","searchHint":"Naam van een plek (bijv. Fushimi Inari)","search":"Zoeken","results":"Resultaten (tik om toe te voegen)","notFound":"Niets gevonden in Japan. Probeer een andere naam.","browse":"Plekken bekijken met foto's (ongeveer 100)","browseNote":"Populaire plekken op sociale media. Kies een regio om foto's te zien.","regions":"Kies een regio","spotsCount":"%d plekken","add":"Aan reis toevoegen","added":"Toegevoegd (verwijderen)","typical":"Bezoek: ongeveer %@ uur","wiki":"Foto en tekst: Wikipedia (bron bekijken)","mapPlace":"Op de kaart bekijken","selected":"Uw plekken","make":"Reisplan maken","needPlace":"Voeg minstens één plek toe.","resultTitle":"Aanbevolen reisplan","day":"Dag %d","arrive":"Aankomst","depart":"Terugvlucht","continued":" (vervolg)","stay":"Overnachten bij","free":"Vrije dag","freeHint":"Voor uitstapjes, winkelen of slecht weer.","modeFlight":"Binnenlandse vlucht","modeRail":"Shinkansen of sneltrein","modeLocal":"Trein of bus","modeShort":"Lopend of per taxi","route":"Route en reistijd op de kaart","map":"Kaart","skipped":"Niet opgenomen: te weinig dagen","skippedHint":"Voeg dagen toe of verwijder een andere plek.","tooShort":"Te weinig dagen om iets te bezoeken. Voeg dagen toe.","note":"Volgorde en dagen zijn een richtlijn. Controleer reistijden op de kaart.","summary":"Route langs %d plekken","remove":"Verwijderen","nearOpen":"Bezienswaardigheden en eten in de buurt","nearTagline":"Zoekt vanaf uw locatie","nearNote":"Vind plekken, evenementen en gerechten zoals ramen en sushi bij u in de buurt.","popularAreas":"Populaire gebieden","resume":"Opgeslagen route hervatten","loading":"Laden…"},"sv":{"open":"Planera min Japanresa automatiskt","tagline":"Utifrån det du vill se","start":"Tryck för att börja","entryNote":"Lägg till sevärdheter så planerar vi ordning och dagar. Cirka 100 populära platser med foton.","intro":"Fyll i ① flygplatser ② reslängd ③ platser och tryck på ”Skapa resplan”.","arrival":"① Ankomstflygplats","sameReturn":"Hem från samma flygplats","departure":"Avreseflygplats","days":"② Resans längd","nightsDays":"%d nätter, %d dagar","places":"③ Platser du vill se (hur många som helst)","searchHint":"Namn på plats (t.ex. Fushimi Inari)","search":"Sök","results":"Resultat (tryck för att lägga till)","notFound":"Inget hittades i Japan. Prova ett annat namn.","browse":"Hitta platser med foton (cirka 100)","browseNote":"Populära platser från sociala medier. Välj en region för att se foton.","regions":"Välj region","spotsCount":"%d platser","add":"Lägg till i resan","added":"Tillagd (ta bort)","typical":"Besök: cirka %@ tim","wiki":"Foto och text: Wikipedia (visa källa)","mapPlace":"Visa på kartan","selected":"Dina platser","make":"Skapa resplan","needPlace":"Lägg till minst en plats.","resultTitle":"Föreslagen resplan","day":"Dag %d","arrive":"Ankomst","depart":"Hemresa","continued":" (forts.)","stay":"Övernatta nära","free":"Ledig dag","freeHint":"För utflykter, shopping eller dåligt väder.","modeFlight":"Inrikesflyg","modeRail":"Shinkansen eller expresståg","modeLocal":"Tåg eller buss","modeShort":"Till fots eller taxi","route":"Se rutt och restid på kartan","map":"Karta","skipped":"Ej med: för få dagar","skippedHint":"Lägg till dagar eller ta bort en annan plats.","tooShort":"För få dagar för sightseeing. Lägg till dagar.","note":"Ordning och dagar är en vägledning. Kontrollera restider på kartan.","summary":"Rutt med %d platser","remove":"Ta bort","nearOpen":"Sevärdheter och mat i närheten","nearTagline":"Söker från din plats","nearNote":"Hitta platser, evenemang och mat som ramen och sushi nära dig.","popularAreas":"Populära områden","resume":"Fortsätt sparad resplan","loading":"Laddar…"},"da":{"open":"Planlæg min Japanrejse automatisk","tagline":"Ud fra det, du vil se","start":"Tryk for at starte","entryNote":"Tilføj seværdigheder, så planlægger vi rækkefølge og dage. Cirka 100 populære steder med fotos.","intro":"Udfyld ① lufthavne ② rejselængde ③ steder, og tryk på »Opret rejseplan«.","arrival":"① Ankomstlufthavn","sameReturn":"Hjem fra samme lufthavn","departure":"Afrejselufthavn","days":"② Rejsens længde","nightsDays":"%d nætter, %d dage","places":"③ Steder du vil se (så mange du vil)","searchHint":"Navn på sted (f.eks. Fushimi Inari)","search":"Søg","results":"Resultater (tryk for at tilføje)","notFound":"Intet fundet i Japan. Prøv et andet navn.","browse":"Find steder med fotos (cirka 100)","browseNote":"Populære steder fra sociale medier. Vælg en region for at se fotos.","regions":"Vælg en region","spotsCount":"%d steder","add":"Føj til rejsen","added":"Tilføjet (fjern)","typical":"Besøg: cirka %@ timer","wiki":"Foto og tekst: Wikipedia (se kilde)","mapPlace":"Se på kortet","selected":"Dine steder","make":"Opret rejseplan","needPlace":"Tilføj mindst ét sted.","resultTitle":"Foreslået rejseplan","day":"Dag %d","arrive":"Ankomst","depart":"Hjemrejse","continued":" (fortsat)","stay":"Overnat nær","free":"Fridag","freeHint":"Til udflugter, shopping eller dårligt vejr.","modeFlight":"Indenrigsfly","modeRail":"Shinkansen eller eksprestog","modeLocal":"Tog eller bus","modeShort":"Til fods eller taxa","route":"Se rute og rejsetid på kortet","map":"Kort","skipped":"Ikke med: for få dage","skippedHint":"Tilføj dage, eller fjern et andet sted.","tooShort":"For få dage til sightseeing. Tilføj dage.","note":"Rækkefølge og dage er vejledende. Tjek rejsetider på kortet.","summary":"Rute med %d steder","remove":"Fjern","nearOpen":"Seværdigheder og mad i nærheden","nearTagline":"Søger ud fra din placering","nearNote":"Find steder, begivenheder og mad som ramen og sushi nær dig.","popularAreas":"Populære områder","resume":"Fortsæt gemt rejseplan","loading":"Indlæser…"},"no":{"open":"Planlegg Japan-turen min automatisk","tagline":"Ut fra det du vil se","start":"Trykk for å starte","entryNote":"Legg til severdigheter, så planlegger vi rekkefølge og dager. Omtrent 100 populære steder med bilder.","intro":"Fyll inn ① flyplasser ② reiselengde ③ steder, og trykk på «Lag reiseplan».","arrival":"① Ankomstflyplass","sameReturn":"Hjem fra samme flyplass","departure":"Avreiseflyplass","days":"② Reisens lengde","nightsDays":"%d netter, %d dager","places":"③ Steder du vil se (så mange du vil)","searchHint":"Navn på sted (f.eks. Fushimi Inari)","search":"Søk","results":"Resultater (trykk for å legge til)","notFound":"Fant ingenting i Japan. Prøv et annet navn.","browse":"Finn steder med bilder (omtrent 100)","browseNote":"Populære steder fra sosiale medier. Velg en region for å se bilder.","regions":"Velg en region","spotsCount":"%d steder","add":"Legg til i reisen","added":"Lagt til (fjern)","typical":"Besøk: omtrent %@ t","wiki":"Bilde og tekst: Wikipedia (se kilde)","mapPlace":"Se på kartet","selected":"Dine steder","make":"Lag reiseplan","needPlace":"Legg til minst ett sted.","resultTitle":"Foreslått reiseplan","day":"Dag %d","arrive":"Ankomst","depart":"Hjemreise","continued":" (forts.)","stay":"Overnatt nær","free":"Fridag","freeHint":"Til utflukter, shopping eller dårlig vær.","modeFlight":"Innenlandsfly","modeRail":"Shinkansen eller ekspresstog","modeLocal":"Tog eller buss","modeShort":"Til fots eller taxi","route":"Se rute og reisetid på kartet","map":"Kart","skipped":"Ikke med: for få dager","skippedHint":"Legg til dager eller fjern et annet sted.","tooShort":"For få dager til sightseeing. Legg til dager.","note":"Rekkefølge og dager er veiledende. Sjekk reisetider på kartet.","summary":"Rute med %d steder","remove":"Fjern","nearOpen":"Severdigheter og mat i nærheten","nearTagline":"Søker fra posisjonen din","nearNote":"Finn steder, arrangementer og mat som ramen og sushi nær deg.","popularAreas":"Populære områder","resume":"Fortsett lagret reiseplan","loading":"Laster…"},"fi":{"open":"Suunnittele Japanin-matkani automaattisesti","tagline":"Haluamiesi nähtävyyksien mukaan","start":"Aloita napauttamalla","entryNote":"Lisää nähtävyydet, niin suunnittelemme järjestyksen ja päivät. Noin 100 suosittua kohdetta kuvineen.","intro":"Täytä ① lentokentät ② matkan pituus ③ kohteet ja napauta ”Luo matkasuunnitelma”.","arrival":"① Saapumislentokenttä","sameReturn":"Paluu samalta lentokentältä","departure":"Lähtölentokenttä","days":"② Matkan pituus","nightsDays":"%d yötä, %d päivää","places":"③ Kohteet, jotka haluat nähdä (niin monta kuin haluat)","searchHint":"Kohteen nimi (esim. Fushimi Inari)","search":"Hae","results":"Tulokset (lisää napauttamalla)","notFound":"Japanista ei löytynyt mitään. Kokeile toista nimeä.","browse":"Selaa kohteita kuvina (noin 100)","browseNote":"Suosittuja kohteita somesta. Valitse alue nähdäksesi kuvat.","regions":"Valitse alue","spotsCount":"%d kohdetta","add":"Lisää matkaan","added":"Lisätty (poista)","typical":"Vierailu: noin %@ t","wiki":"Kuva ja teksti: Wikipedia (näytä lähde)","mapPlace":"Näytä kartalla","selected":"Kohteesi","make":"Luo matkasuunnitelma","needPlace":"Lisää vähintään yksi kohde.","resultTitle":"Ehdotettu matkasuunnitelma","day":"Päivä %d","arrive":"Saapuminen","depart":"Paluulento","continued":" (jatkuu)","stay":"Majoitus lähellä","free":"Vapaapäivä","freeHint":"Retkiin, ostoksiin tai huonon sään varalle.","modeFlight":"Kotimaan lento","modeRail":"Shinkansen tai pikajuna","modeLocal":"Juna tai bussi","modeShort":"Kävellen tai taksilla","route":"Katso reitti ja aika kartalta","map":"Kartta","skipped":"Ei mukana: liian vähän päiviä","skippedHint":"Lisää päiviä tai poista jokin kohde.","tooShort":"Liian vähän päiviä nähtävyyksille. Lisää päiviä.","note":"Järjestys ja päivät ovat suuntaa antavia. Tarkista matka-ajat kartalta.","summary":"Reitti, %d kohdetta","remove":"Poista","nearOpen":"Nähtävyydet ja ruoka lähellä","nearTagline":"Haku sijaintisi perusteella","nearNote":"Löydä läheltäsi kohteita, tapahtumia ja ruokia, kuten ramenia ja sushia.","popularAreas":"Suositut alueet","resume":"Jatka tallennettua suunnitelmaa","loading":"Ladataan…"},"pl":{"open":"Zaplanuj moją podróż do Japonii","tagline":"Według miejsc, które chcesz zobaczyć","start":"Dotknij, aby zacząć","entryNote":"Dodaj atrakcje, a my ułożymy kolejność i plan dni. Około 100 popularnych miejsc ze zdjęciami.","intro":"Uzupełnij ① lotniska ② długość podróży ③ miejsca i dotknij „Utwórz plan”.","arrival":"① Lotnisko przylotu","sameReturn":"Powrót z tego samego lotniska","departure":"Lotnisko wylotu","days":"② Długość podróży","nightsDays":"Noce: %d, dni: %d","places":"③ Miejsca do zobaczenia (dowolna liczba)","searchHint":"Nazwa miejsca (np. Fushimi Inari)","search":"Szukaj","results":"Wyniki (dotknij, aby dodać)","notFound":"Nic nie znaleziono w Japonii. Spróbuj innej nazwy.","browse":"Przeglądaj miejsca ze zdjęciami (około 100)","browseNote":"Popularne miejsca z mediów społecznościowych. Wybierz region, aby zobaczyć zdjęcia.","regions":"Wybierz region","spotsCount":"Miejsca: %d","add":"Dodaj do podróży","added":"Dodano (usuń)","typical":"Zwiedzanie: około %@ godz.","wiki":"Zdjęcie i tekst: Wikipedia (zobacz źródło)","mapPlace":"Zobacz na mapie","selected":"Twoje miejsca","make":"Utwórz plan","needPlace":"Dodaj co najmniej jedno miejsce.","resultTitle":"Proponowany plan","day":"Dzień %d","arrive":"Przylot","depart":"Lot powrotny","continued":" (cd.)","stay":"Nocleg w okolicy","free":"Dzień wolny","freeHint":"Na wycieczki, zakupy lub niepogodę.","modeFlight":"Lot krajowy","modeRail":"Shinkansen lub ekspres","modeLocal":"Pociąg lub autobus","modeShort":"Pieszo lub taksówką","route":"Zobacz trasę i czas na mapie","map":"Mapa","skipped":"Pominięto: za mało dni","skippedHint":"Dodaj dni lub usuń inne miejsce.","tooShort":"Za mało dni na zwiedzanie. Dodaj dni.","note":"Kolejność i dni są orientacyjne. Sprawdź czas przejazdu na mapie.","summary":"Trasa, liczba miejsc: %d","remove":"Usuń","nearOpen":"Atrakcje i jedzenie w pobliżu","nearTagline":"Szukanie według lokalizacji","nearNote":"Znajdź w pobliżu atrakcje, wydarzenia i dania, takie jak ramen i sushi.","popularAreas":"Popularne okolice","resume":"Wznów zapisany plan","loading":"Ładowanie…"},"cs":{"open":"Naplánovat cestu po Japonsku","tagline":"Podle míst, která chcete vidět","start":"Klepnutím začněte","entryNote":"Přidejte místa a my naplánujeme pořadí i jednotlivé dny. Asi 100 oblíbených míst s fotkami.","intro":"Vyplňte ① letiště ② délku cesty ③ místa a klepněte na „Vytvořit plán“.","arrival":"① Letiště příletu","sameReturn":"Návrat ze stejného letiště","departure":"Letiště odletu","days":"② Délka cesty","nightsDays":"Noci: %d, dny: %d","places":"③ Místa, která chcete vidět (libovolný počet)","searchHint":"Název místa (např. Fushimi Inari)","search":"Hledat","results":"Výsledky (klepnutím přidáte)","notFound":"V Japonsku nic nenalezeno. Zkuste jiný název.","browse":"Procházet místa s fotkami (asi 100)","browseNote":"Oblíbená místa ze sociálních sítí. Vyberte oblast a prohlédněte si fotky.","regions":"Vyberte oblast","spotsCount":"Míst: %d","add":"Přidat do cesty","added":"Přidáno (odebrat)","typical":"Prohlídka: asi %@ h","wiki":"Foto a text: Wikipedie (zobrazit zdroj)","mapPlace":"Zobrazit na mapě","selected":"Vaše místa","make":"Vytvořit plán","needPlace":"Přidejte alespoň jedno místo.","resultTitle":"Doporučený plán","day":"Den %d","arrive":"Přílet","depart":"Let domů","continued":" (pokračování)","stay":"Nocleh poblíž","free":"Volný den","freeHint":"Na výlety, nákupy nebo špatné počasí.","modeFlight":"Vnitrostátní let","modeRail":"Šinkansen nebo expres","modeLocal":"Vlak nebo autobus","modeShort":"Pěšky nebo taxi","route":"Trasa a čas na mapě","map":"Mapa","skipped":"Nezařazeno: málo dní","skippedHint":"Přidejte dny nebo odeberte jiné místo.","tooShort":"Příliš málo dní na prohlídky. Přidejte dny.","note":"Pořadí a dny jsou orientační. Časy cest ověřte na mapě.","summary":"Trasa, počet míst: %d","remove":"Odebrat","nearOpen":"Památky a jídlo v okolí","nearTagline":"Hledání podle vaší polohy","nearNote":"Najděte v okolí místa, akce a jídla jako ramen a suši.","popularAreas":"Oblíbené oblasti","resume":"Pokračovat v uloženém plánu","loading":"Načítání…"},"ro":{"open":"Planifică-mi călătoria în Japonia","tagline":"După locurile pe care vrei să le vezi","start":"Atinge pentru a începe","entryNote":"Adaugă obiectivele, iar noi planificăm ordinea și zilele. Circa 100 de locuri populare cu fotografii.","intro":"Completează ① aeroporturi ② durată ③ obiective, apoi atinge „Creează itinerarul”.","arrival":"① Aeroport de sosire","sameReturn":"Întoarcere de pe același aeroport","departure":"Aeroport de plecare","days":"② Durata călătoriei","nightsDays":"%d nopți, %d zile","places":"③ Obiective de văzut (oricâte)","searchHint":"Numele locului (ex. Fushimi Inari)","search":"Caută","results":"Rezultate (atinge pentru a adăuga)","notFound":"Nimic găsit în Japonia. Încearcă alt nume.","browse":"Vezi locuri cu fotografii (circa 100)","browseNote":"Locuri populare pe rețele sociale. Alege o regiune pentru fotografii.","regions":"Alege o regiune","spotsCount":"Locuri: %d","add":"Adaugă la călătorie","added":"Adăugat (elimină)","typical":"Vizită: circa %@ ore","wiki":"Foto și text: Wikipedia (vezi sursa)","mapPlace":"Vezi pe hartă","selected":"Obiectivele tale","make":"Creează itinerarul","needPlace":"Adaugă cel puțin un obiectiv.","resultTitle":"Itinerar recomandat","day":"Ziua %d","arrive":"Sosire","depart":"Zbor spre casă","continued":" (continuare)","stay":"Cazare lângă","free":"Zi liberă","freeHint":"Pentru plimbări, cumpărături sau vreme rea.","modeFlight":"Zbor intern","modeRail":"Shinkansen sau tren expres","modeLocal":"Tren sau autobuz","modeShort":"Pe jos sau cu taxiul","route":"Vezi ruta și durata pe hartă","map":"Hartă","skipped":"Neincluse: prea puține zile","skippedHint":"Adaugă zile sau elimină alt obiectiv.","tooShort":"Prea puține zile pentru vizite. Adaugă zile.","note":"Ordinea și zilele sunt orientative. Verifică duratele pe hartă.","summary":"Traseu cu %d obiective","remove":"Elimină","nearOpen":"Obiective și mâncare în apropiere","nearTagline":"Căutare după locația ta","nearNote":"Găsește obiective, evenimente și mâncăruri precum ramen și sushi lângă tine.","popularAreas":"Zone populare","resume":"Continuă itinerarul salvat","loading":"Se încarcă…"},"hu":{"open":"Japán utam automatikus tervezése","tagline":"A látni kívánt helyek alapján","start":"Koppintson a kezdéshez","entryNote":"Adja meg a látnivalókat, mi megtervezzük a sorrendet és a napokat. Körülbelül 100 népszerű hely fotókkal.","intro":"Töltse ki: ① repterek ② utazás hossza ③ látnivalók, majd koppintson az „Útiterv készítése” gombra.","arrival":"① Érkezési repülőtér","sameReturn":"Hazaút ugyanonnan","departure":"Indulási repülőtér","days":"② Utazás hossza","nightsDays":"%d éjszaka, %d nap","places":"③ Látnivalók (bármennyi)","searchHint":"Hely neve (pl. Fushimi Inari)","search":"Keresés","results":"Találatok (koppintson a hozzáadáshoz)","notFound":"Nincs találat Japánban. Próbáljon más nevet.","browse":"Helyek böngészése fotókkal (kb. 100)","browseNote":"Népszerű helyek a közösségi médiából. Válasszon régiót a fotókhoz.","regions":"Válasszon régiót","spotsCount":"%d hely","add":"Hozzáadás az úthoz","added":"Hozzáadva (eltávolítás)","typical":"Látogatás: kb. %@ óra","wiki":"Fotó és szöveg: Wikipédia (forrás)","mapPlace":"Megtekintés a térképen","selected":"Az Ön helyei","make":"Útiterv készítése","needPlace":"Adjon hozzá legalább egy helyet.","resultTitle":"Javasolt útiterv","day":"%d. nap","arrive":"Érkezés","depart":"Hazarepülés","continued":" (folytatás)","stay":"Szállás környéke","free":"Szabadnap","freeHint":"Kirándulásra, vásárlásra vagy rossz idő esetére.","modeFlight":"Belföldi repülő","modeRail":"Sinkanszen vagy expressz","modeLocal":"Vonat vagy busz","modeShort":"Gyalog vagy taxival","route":"Útvonal és idő a térképen","map":"Térkép","skipped":"Kimaradt: kevés a nap","skippedHint":"Adjon hozzá napokat, vagy vegyen ki egy másik helyet.","tooShort":"Túl kevés nap a városnézéshez. Adjon hozzá napokat.","note":"A sorrend és a napok tájékoztató jellegűek. Ellenőrizze az időket a térképen.","summary":"Útvonal %d hellyel","remove":"Eltávolítás","nearOpen":"Látnivalók és ételek a közelben","nearTagline":"Keresés az Ön helyzete alapján","nearNote":"Találjon a közelben látnivalókat, eseményeket és ételeket, például rament és szusit.","popularAreas":"Népszerű környékek","resume":"Mentett útiterv folytatása","loading":"Betöltés…"},"hr":{"open":"Isplaniraj moje putovanje u Japan","tagline":"Prema mjestima koja želite vidjeti","start":"Dodirnite za početak","entryNote":"Dodajte znamenitosti, a mi planiramo redoslijed i dane. Oko 100 popularnih mjesta s fotografijama.","intro":"Ispunite ① zračne luke ② trajanje ③ mjesta pa dodirnite „Izradi plan”.","arrival":"① Zračna luka dolaska","sameReturn":"Povratak iz iste zračne luke","departure":"Zračna luka odlaska","days":"② Trajanje putovanja","nightsDays":"Noći: %d, dana: %d","places":"③ Mjesta koja želite vidjeti (koliko god želite)","searchHint":"Naziv mjesta (npr. Fushimi Inari)","search":"Traži","results":"Rezultati (dodirnite za dodavanje)","notFound":"Ništa nije pronađeno u Japanu. Pokušajte drugi naziv.","browse":"Pregledaj mjesta s fotografijama (oko 100)","browseNote":"Popularna mjesta s društvenih mreža. Odaberite regiju za fotografije.","regions":"Odaberite regiju","spotsCount":"Mjesta: %d","add":"Dodaj u putovanje","added":"Dodano (ukloni)","typical":"Posjet: oko %@ h","wiki":"Fotografija i tekst: Wikipedija (izvor)","mapPlace":"Pogledaj na karti","selected":"Vaša mjesta","make":"Izradi plan","needPlace":"Dodajte barem jedno mjesto.","resultTitle":"Predloženi plan","day":"%d. dan","arrive":"Dolazak","depart":"Povratni let","continued":" (nastavak)","stay":"Smještaj blizu","free":"Slobodan dan","freeHint":"Za izlete, kupovinu ili loše vrijeme.","modeFlight":"Domaći let","modeRail":"Shinkansen ili ekspresni vlak","modeLocal":"Vlak ili autobus","modeShort":"Pješice ili taksijem","route":"Ruta i trajanje na karti","map":"Karta","skipped":"Izostavljeno: premalo dana","skippedHint":"Dodajte dane ili uklonite drugo mjesto.","tooShort":"Premalo dana za razgled. Dodajte dane.","note":"Redoslijed i dani su okvirni. Provjerite trajanje na karti.","summary":"Ruta, broj mjesta: %d","remove":"Ukloni","nearOpen":"Znamenitosti i hrana u blizini","nearTagline":"Pretraga prema vašoj lokaciji","nearNote":"Pronađite u blizini mjesta, događanja i jela poput ramena i sushija.","popularAreas":"Popularna područja","resume":"Nastavi spremljeni plan","loading":"Učitavanje…"},"tr":{"open":"Japonya gezimi otomatik planla","tagline":"Görmek istediğiniz yerlere göre","start":"Başlamak için dokunun","entryNote":"Görmek istediğiniz yerleri ekleyin; sırayı ve günleri biz planlayalım. Fotoğraflı yaklaşık 100 popüler yer.","intro":"① Havalimanları ② süre ③ yerleri girin, sonra “Plan oluştur”a dokunun.","arrival":"① Varış havalimanı","sameReturn":"Aynı havalimanından dönüş","departure":"Dönüş havalimanı","days":"② Gezi süresi","nightsDays":"%d gece, %d gün","places":"③ Görmek istediğiniz yerler (istediğiniz kadar)","searchHint":"Yer adı (ör. Fushimi Inari)","search":"Ara","results":"Sonuçlar (eklemek için dokunun)","notFound":"Japonya'da bulunamadı. Başka bir ad deneyin.","browse":"Yerlere fotoğraflarla göz atın (yaklaşık 100)","browseNote":"Sosyal medyada popüler yerler. Fotoğraflar için bölge seçin.","regions":"Bölge seçin","spotsCount":"%d yer","add":"Geziye ekle","added":"Eklendi (kaldır)","typical":"Ziyaret: yaklaşık %@ saat","wiki":"Fotoğraf ve metin: Vikipedi (kaynağı gör)","mapPlace":"Haritada gör","selected":"Yerleriniz","make":"Plan oluştur","needPlace":"En az bir yer ekleyin.","resultTitle":"Önerilen gezi planı","day":"%d. gün","arrive":"Varış","depart":"Dönüş uçuşu","continued":" (devam)","stay":"Konaklama bölgesi","free":"Boş gün","freeHint":"Yakın geziler, alışveriş veya kötü hava için.","modeFlight":"İç hat uçuşu","modeRail":"Şinkansen veya ekspres tren","modeLocal":"Tren veya otobüs","modeShort":"Yürüyerek veya taksiyle","route":"Rotayı ve süreyi haritada gör","map":"Harita","skipped":"Eklenmedi: gün yetersiz","skippedHint":"Gün ekleyin veya başka bir yeri kaldırın.","tooShort":"Gezi için gün sayısı az. Lütfen gün ekleyin.","note":"Sıra ve günler yol göstericidir. Süreleri haritadan kontrol edin.","summary":"%d yerlik rota","remove":"Kaldır","nearOpen":"Yakındaki yerler ve yemekler","nearTagline":"Konumunuza göre arama","nearNote":"Yakınınızdaki yerleri, etkinlikleri ve ramen, suşi gibi lezzetleri bulun.","popularAreas":"Popüler bölgeler","resume":"Kayıtlı planı sürdür","loading":"Yükleniyor…"},"vi":{"open":"Tự động lên kế hoạch du lịch Nhật Bản","tagline":"Từ những nơi bạn muốn đến","start":"Chạm để bắt đầu","entryNote":"Chỉ cần thêm điểm muốn đến, chúng tôi sắp xếp thứ tự và lịch từng ngày. Khoảng 100 điểm nổi tiếng có ảnh.","intro":"Nhập ① sân bay ② số ngày ③ điểm đến, rồi chạm “Tạo lịch trình”.","arrival":"① Sân bay đến","sameReturn":"Về từ cùng sân bay","departure":"Sân bay về","days":"② Số ngày đi","nightsDays":"%d đêm %d ngày","places":"③ Điểm muốn đến (không giới hạn)","searchHint":"Tên địa điểm (VD: Fushimi Inari)","search":"Tìm","results":"Kết quả (chạm để thêm)","notFound":"Không tìm thấy tại Nhật Bản. Hãy thử tên khác.","browse":"Tìm điểm đến qua ảnh (khoảng 100)","browseNote":"Những nơi nổi tiếng trên mạng xã hội. Chọn vùng để xem ảnh.","regions":"Chọn vùng","spotsCount":"%d điểm","add":"Thêm vào chuyến đi","added":"Đã thêm (bỏ)","typical":"Tham quan: khoảng %@ giờ","wiki":"Ảnh và nội dung: Wikipedia (xem nguồn)","mapPlace":"Xem trên bản đồ","selected":"Điểm đến của bạn","make":"Tạo lịch trình","needPlace":"Hãy thêm ít nhất một điểm.","resultTitle":"Lịch trình gợi ý","day":"Ngày %d","arrive":"Đến","depart":"Bay về nước","continued":" (tiếp)","stay":"Khu vực lưu trú","free":"Ngày dự phòng, tự do","freeHint":"Dành cho dạo chơi, mua sắm hoặc khi thời tiết xấu.","modeFlight":"Bay nội địa","modeRail":"Shinkansen hoặc tàu tốc hành","modeLocal":"Tàu hoặc xe buýt","modeShort":"Đi bộ hoặc taxi","route":"Xem đường đi và thời gian trên bản đồ","map":"Bản đồ","skipped":"Chưa xếp được: không đủ ngày","skippedHint":"Thêm ngày hoặc bỏ bớt điểm khác.","tooShort":"Số ngày này không đủ để tham quan. Hãy thêm ngày.","note":"Thứ tự và số ngày chỉ để tham khảo. Hãy kiểm tra thời gian trên bản đồ.","summary":"Lộ trình qua %d điểm","remove":"Bỏ","nearOpen":"Tìm điểm tham quan và món ngon gần đây","nearTagline":"Tự động tìm theo vị trí của bạn","nearNote":"Tìm điểm tham quan, sự kiện và món Nhật như ramen, sushi gần bạn.","popularAreas":"Khu vực nổi tiếng","resume":"Tiếp tục lịch trình đã lưu","loading":"Đang tải…"},"id":{"open":"Buat rencana perjalanan Jepang otomatis","tagline":"Dari tempat yang ingin Anda kunjungi","start":"Ketuk untuk mulai","entryNote":"Tambahkan tempat wisata, kami susun urutan dan jadwal tiap hari. Sekitar 100 tempat populer dengan foto.","intro":"Isi ① bandara ② lama perjalanan ③ tempat, lalu ketuk “Buat jadwal”.","arrival":"① Bandara kedatangan","sameReturn":"Pulang dari bandara yang sama","departure":"Bandara kepulangan","days":"② Lama perjalanan","nightsDays":"%d malam %d hari","places":"③ Tempat yang ingin dikunjungi (bebas jumlahnya)","searchHint":"Nama tempat (mis. Fushimi Inari)","search":"Cari","results":"Hasil (ketuk untuk menambah)","notFound":"Tidak ditemukan di Jepang. Coba nama lain.","browse":"Cari tempat lewat foto (sekitar 100)","browseNote":"Tempat populer di media sosial. Pilih wilayah untuk melihat foto.","regions":"Pilih wilayah","spotsCount":"%d tempat","add":"Tambahkan ke perjalanan","added":"Ditambahkan (hapus)","typical":"Kunjungan: sekitar %@ jam","wiki":"Foto dan teks: Wikipedia (lihat sumber)","mapPlace":"Lihat di peta","selected":"Tempat pilihan Anda","make":"Buat jadwal","needPlace":"Tambahkan minimal satu tempat.","resultTitle":"Jadwal yang disarankan","day":"Hari %d","arrive":"Tiba","depart":"Penerbangan pulang","continued":" (lanjutan)","stay":"Menginap di sekitar","free":"Hari bebas","freeHint":"Untuk jalan-jalan, belanja, atau cuaca buruk.","modeFlight":"Penerbangan domestik","modeRail":"Shinkansen atau kereta ekspres","modeLocal":"Kereta atau bus","modeShort":"Jalan kaki atau taksi","route":"Lihat rute dan waktu di peta","map":"Peta","skipped":"Belum termasuk: hari kurang","skippedHint":"Tambah hari atau hapus tempat lain.","tooShort":"Hari terlalu sedikit untuk wisata. Tambahkan hari.","note":"Urutan dan hari hanya panduan. Periksa waktu tempuh di peta.","summary":"Rute %d tempat","remove":"Hapus","nearOpen":"Wisata dan kuliner di sekitar","nearTagline":"Pencarian otomatis dari lokasi Anda","nearNote":"Temukan wisata, acara, dan kuliner seperti ramen dan sushi di sekitar Anda.","popularAreas":"Area populer","resume":"Lanjutkan jadwal tersimpan","loading":"Memuat…"},"ms":{"open":"Rancang perjalanan Jepun secara automatik","tagline":"Daripada tempat yang anda mahu lawati","start":"Ketik untuk mula","entryNote":"Tambah tempat menarik, kami susun urutan dan jadual setiap hari. Kira-kira 100 tempat popular dengan foto.","intro":"Isi ① lapangan terbang ② tempoh ③ tempat, kemudian ketik “Bina jadual”.","arrival":"① Lapangan terbang ketibaan","sameReturn":"Pulang dari lapangan terbang sama","departure":"Lapangan terbang berlepas","days":"② Tempoh perjalanan","nightsDays":"%d malam %d hari","places":"③ Tempat yang mahu dilawati (tiada had)","searchHint":"Nama tempat (cth. Fushimi Inari)","search":"Cari","results":"Hasil (ketik untuk tambah)","notFound":"Tiada ditemui di Jepun. Cuba nama lain.","browse":"Cari tempat melalui foto (kira-kira 100)","browseNote":"Tempat popular di media sosial. Pilih wilayah untuk melihat foto.","regions":"Pilih wilayah","spotsCount":"%d tempat","add":"Tambah ke perjalanan","added":"Ditambah (buang)","typical":"Lawatan: kira-kira %@ jam","wiki":"Foto dan teks: Wikipedia (lihat sumber)","mapPlace":"Lihat pada peta","selected":"Tempat pilihan anda","make":"Bina jadual","needPlace":"Tambah sekurang-kurangnya satu tempat.","resultTitle":"Jadual dicadangkan","day":"Hari %d","arrive":"Tiba","depart":"Penerbangan pulang","continued":" (sambungan)","stay":"Menginap berhampiran","free":"Hari bebas","freeHint":"Untuk bersiar-siar, membeli-belah atau cuaca buruk.","modeFlight":"Penerbangan domestik","modeRail":"Shinkansen atau kereta api ekspres","modeLocal":"Kereta api atau bas","modeShort":"Berjalan kaki atau teksi","route":"Lihat laluan dan masa pada peta","map":"Peta","skipped":"Tidak dimasukkan: hari tidak cukup","skippedHint":"Tambah hari atau buang tempat lain.","tooShort":"Hari terlalu sedikit untuk melancong. Sila tambah hari.","note":"Urutan dan hari sebagai panduan. Semak masa perjalanan pada peta.","summary":"Laluan %d tempat","remove":"Buang","nearOpen":"Tempat menarik dan makanan berdekatan","nearTagline":"Carian automatik dari lokasi anda","nearNote":"Cari tempat, acara dan makanan seperti ramen dan sushi berdekatan anda.","popularAreas":"Kawasan popular","resume":"Sambung jadual tersimpan","loading":"Memuatkan…"},"fil":{"open":"Awtomatikong planuhin ang biyahe ko sa Japan","tagline":"Mula sa mga lugar na gusto mong makita","start":"I-tap para magsimula","entryNote":"Ilagay ang mga pasyalan at aayusin namin ang pagkakasunod at bawat araw. Mga 100 sikat na lugar na may larawan.","intro":"Ilagay ang ① paliparan ② haba ng biyahe ③ mga lugar, saka i-tap ang “Gumawa ng itineraryo”.","arrival":"① Paliparan ng pagdating","sameReturn":"Umuwi mula sa parehong paliparan","departure":"Paliparan ng pag-alis","days":"② Haba ng biyahe","nightsDays":"%d gabi, %d araw","places":"③ Mga lugar na gusto mong makita (kahit ilan)","searchHint":"Pangalan ng lugar (hal. Fushimi Inari)","search":"Hanapin","results":"Mga resulta (i-tap para idagdag)","notFound":"Walang nakita sa Japan. Subukan ang ibang pangalan.","browse":"Maghanap ng pasyalan sa larawan (mga 100)","browseNote":"Mga sikat na lugar sa social media. Pumili ng rehiyon para makita ang mga larawan.","regions":"Pumili ng rehiyon","spotsCount":"%d lugar","add":"Idagdag sa biyahe","added":"Naidagdag (alisin)","typical":"Pagbisita: mga %@ oras","wiki":"Larawan at teksto: Wikipedia (tingnan ang pinagmulan)","mapPlace":"Tingnan sa mapa","selected":"Mga napili mong lugar","make":"Gumawa ng itineraryo","needPlace":"Magdagdag ng kahit isang lugar.","resultTitle":"Mungkahing itineraryo","day":"Araw %d","arrive":"Pagdating","depart":"Lipad pauwi","continued":" (karugtong)","stay":"Tuluyan malapit sa","free":"Libreng araw","freeHint":"Para sa pamamasyal, pamimili o masamang panahon.","modeFlight":"Lokal na flight","modeRail":"Shinkansen o express na tren","modeLocal":"Tren o bus","modeShort":"Lakad o taxi","route":"Tingnan ang ruta at oras sa mapa","map":"Mapa","skipped":"Hindi naisama: kulang ang araw","skippedHint":"Magdagdag ng araw o mag-alis ng ibang lugar.","tooShort":"Kulang ang araw para mamasyal. Magdagdag ng araw.","note":"Gabay lamang ang pagkakasunod at mga araw. Tingnan ang oras ng biyahe sa mapa.","summary":"Rutang may %d lugar","remove":"Alisin","nearOpen":"Mga pasyalan at pagkain sa malapit","nearTagline":"Awtomatikong hanap mula sa lokasyon mo","nearNote":"Humanap ng pasyalan, kaganapan at pagkaing gaya ng ramen at sushi malapit sa iyo.","popularAreas":"Mga sikat na lugar","resume":"Ituloy ang naka-save na itineraryo","loading":"Naglo-load…"},"ru":{"open":"Составить маршрут по Японии","tagline":"По местам, которые вы хотите увидеть","start":"Нажмите, чтобы начать","entryNote":"Добавьте места — мы составим порядок и план на каждый день. Около 100 популярных мест с фото.","intro":"Укажите ① аэропорты ② срок ③ места и нажмите «Составить план».","arrival":"① Аэропорт прилёта","sameReturn":"Обратно из того же аэропорта","departure":"Аэропорт вылета","days":"② Длительность поездки","nightsDays":"Ночей: %d, дней: %d","places":"③ Что хотите увидеть (сколько угодно мест)","searchHint":"Название места (напр. Фусими Инари)","search":"Найти","results":"Результаты (нажмите, чтобы добавить)","notFound":"В Японии ничего не найдено. Попробуйте другое название.","browse":"Выбрать места по фото (около 100)","browseNote":"Популярные места из соцсетей. Выберите регион, чтобы увидеть фото.","regions":"Выберите регион","spotsCount":"Мест: %d","add":"Добавить в поездку","added":"Добавлено (убрать)","typical":"Осмотр: около %@ ч","wiki":"Фото и текст: Википедия (источник)","mapPlace":"Показать на карте","selected":"Ваши места","make":"Составить план","needPlace":"Добавьте хотя бы одно место.","resultTitle":"Рекомендуемый маршрут","day":"День %d","arrive":"Прилёт","depart":"Вылет домой","continued":" (продолжение)","stay":"Ночлег в районе","free":"Свободный день","freeHint":"Для прогулок, покупок или на случай плохой погоды.","modeFlight":"Внутренний рейс","modeRail":"Синкансэн или экспресс","modeLocal":"Поезд или автобус","modeShort":"Пешком или на такси","route":"Маршрут и время на карте","map":"Карта","skipped":"Не вошло: не хватает дней","skippedHint":"Добавьте дни или уберите другое место.","tooShort":"Слишком мало дней для осмотра. Добавьте дни.","note":"Порядок и дни ориентировочные. Время в пути проверяйте на карте.","summary":"Маршрут, мест: %d","remove":"Убрать","nearOpen":"Места и еда рядом","nearTagline":"Поиск по вашему местоположению","nearNote":"Найдите рядом достопримечательности, события и блюда — рамэн, суши и другие.","popularAreas":"Популярные районы","resume":"Продолжить сохранённый маршрут","loading":"Загрузка…","hokkaido":"Хоккайдо","tohoku":"Тохоку","kanto":"Канто (Токио)","chubu":"Тюбу (Фудзи, Хокурику, Нагано)","kansai":"Кансай (Киото, Осака, Нара)","chugoku":"Тюгоку и Сикоку","kyushu":"Кюсю","okinawa":"Окинава"},"uk":{"open":"Скласти маршрут Японією","tagline":"За місцями, які ви хочете побачити","start":"Торкніться, щоб почати","entryNote":"Додайте місця, а ми складемо порядок і план на кожен день. Близько 100 популярних місць із фото.","intro":"Вкажіть ① аеропорти ② тривалість ③ місця й натисніть «Створити план».","arrival":"① Аеропорт прильоту","sameReturn":"Назад із того самого аеропорту","departure":"Аеропорт вильоту","days":"② Тривалість подорожі","nightsDays":"Ночей: %d, днів: %d","places":"③ Що хочете побачити (скільки завгодно місць)","searchHint":"Назва місця (напр. Фушімі Інарі)","search":"Знайти","results":"Результати (торкніться, щоб додати)","notFound":"У Японії нічого не знайдено. Спробуйте іншу назву.","browse":"Вибрати місця за фото (близько 100)","browseNote":"Популярні місця із соцмереж. Виберіть регіон, щоб побачити фото.","regions":"Виберіть регіон","spotsCount":"Місць: %d","add":"Додати до подорожі","added":"Додано (прибрати)","typical":"Огляд: близько %@ год","wiki":"Фото й текст: Вікіпедія (джерело)","mapPlace":"Показати на карті","selected":"Ваші місця","make":"Створити план","needPlace":"Додайте хоча б одне місце.","resultTitle":"Рекомендований маршрут","day":"День %d","arrive":"Приліт","depart":"Виліт додому","continued":" (продовження)","stay":"Ночівля в районі","free":"Вільний день","freeHint":"Для прогулянок, покупок або на випадок негоди.","modeFlight":"Внутрішній рейс","modeRail":"Сінкансен або експрес","modeLocal":"Поїзд або автобус","modeShort":"Пішки або на таксі","route":"Маршрут і час на карті","map":"Карта","skipped":"Не ввійшло: бракує днів","skippedHint":"Додайте дні або приберіть інше місце.","tooShort":"Замало днів для огляду. Додайте дні.","note":"Порядок і дні орієнтовні. Час у дорозі перевіряйте на карті.","summary":"Маршрут, місць: %d","remove":"Прибрати","nearOpen":"Місця та їжа поруч","nearTagline":"Пошук за вашим розташуванням","nearNote":"Знайдіть поруч пам’ятки, події та страви, як-от рамен і суші.","popularAreas":"Популярні райони","resume":"Продовжити збережений маршрут","loading":"Завантаження…","hokkaido":"Хоккайдо","tohoku":"Тохоку","kanto":"Канто (Токіо)","chubu":"Тюбу (Фудзі, Хокуріку, Нагано)","kansai":"Кансай (Кіото, Осака, Нара)","chugoku":"Тюґоку та Сікоку","kyushu":"Кюсю","okinawa":"Окінава"},"mn":{"open":"Японы аяллаа автоматаар төлөвлөх","tagline":"Очихыг хүссэн газраасаа","start":"Дарж эхлэх","entryNote":"Үзэх газраа нэмбэл бид дараалал, өдөр бүрийн төлөвлөгөөг гаргана. Зурагтай 100 орчим алдартай газар.","intro":"① Нисэх буудал ② хоног ③ газраа оруулаад “Төлөвлөгөө гаргах”-ыг дарна уу.","arrival":"① Ирэх нисэх буудал","sameReturn":"Мөн буудлаас буцах","departure":"Буцах нисэх буудал","days":"② Аяллын хугацаа","nightsDays":"%d шөнө, %d өдөр","places":"③ Үзэхийг хүссэн газрууд (хэд ч болно)","searchHint":"Газрын нэр (ж. Fushimi Inari)","search":"Хайх","results":"Илэрц (дарж нэмнэ)","notFound":"Японоос олдсонгүй. Өөр нэрээр хайна уу.","browse":"Зургаар газар хайх (100 орчим)","browseNote":"Сошиалд алдартай газрууд. Бүсээ сонгоод зургийг үзнэ үү.","regions":"Бүс сонгох","spotsCount":"%d газар","add":"Аялалд нэмэх","added":"Нэмсэн (хасах)","typical":"Үзэх хугацаа: ойролцоогоор %@ цаг","wiki":"Зураг, тайлбар: Википедиа (эх сурвалж)","mapPlace":"Газрын зураг дээр харах","selected":"Таны сонгосон газрууд","make":"Төлөвлөгөө гаргах","needPlace":"Дор хаяж нэг газар нэмнэ үү.","resultTitle":"Санал болгох аялал","day":"%d дэх өдөр","arrive":"Ирэх","depart":"Буцах нислэг","continued":" (үргэлжлэл)","stay":"Хонох бүс","free":"Чөлөөт өдөр","freeHint":"Ойр орчмоор зугаалах, дэлгүүр хэсэх, муу цаг агаарт зориулсан.","modeFlight":"Дотоодын нислэг","modeRail":"Шинкансэн эсвэл хурдан галт тэрэг","modeLocal":"Галт тэрэг эсвэл автобус","modeShort":"Явган эсвэл такси","route":"Зам, хугацааг газрын зургаас харах","map":"Газрын зураг","skipped":"Багтаагүй: өдөр хүрэлцэхгүй","skippedHint":"Өдөр нэмэх эсвэл өөр газрыг хасна уу.","tooShort":"Энэ хугацаанд үзэж амжихгүй. Өдөр нэмнэ үү.","note":"Дараалал, өдөр нь баримжаа юм. Явах хугацааг газрын зургаас шалгана уу.","summary":"%d газраар явах маршрут","remove":"Хасах","nearOpen":"Ойролцоох үзмэр, хоол","nearTagline":"Таны байршлаас автоматаар хайна","nearNote":"Ойролцоох үзмэр, арга хэмжээ, рамэн, суши зэрэг хоолыг олоорой.","popularAreas":"Алдартай бүсүүд","resume":"Хадгалсан аяллыг үргэлжлүүлэх","loading":"Ачаалж байна…","hokkaido":"Хоккайдо","tohoku":"Тохоку","kanto":"Канто (Токио)","chubu":"Чүбү (Фүжи, Хокүрикү, Нагано)","kansai":"Кансай (Киото, Осака, Нара)","chugoku":"Чүгокү ба Шикокү","kyushu":"Кюүшү","okinawa":"Окинава"},"ar":{"open":"خطّط رحلتي إلى اليابان تلقائيًا","tagline":"من الأماكن التي تريد رؤيتها","start":"اضغط للبدء","entryNote":"أضف الأماكن التي تريد زيارتها وسنرتّبها ونضع خطة لكل يوم. نحو 100 مكان شهير مع الصور.","intro":"أدخل ① المطارات ② مدة الرحلة ③ الأماكن، ثم اضغط «إنشاء البرنامج».","arrival":"① مطار الوصول","sameReturn":"العودة من المطار نفسه","departure":"مطار المغادرة","days":"② مدة الرحلة","nightsDays":"عدد الليالي: %d، عدد الأيام: %d","places":"③ الأماكن التي تريد زيارتها (بلا حد)","searchHint":"اسم المكان (مثل Fushimi Inari)","search":"بحث","results":"النتائج (اضغط للإضافة)","notFound":"لم يُعثر على شيء في اليابان. جرّب اسمًا آخر.","browse":"تصفّح الأماكن بالصور (نحو 100)","browseNote":"أماكن شهيرة على وسائل التواصل. اختر منطقة لرؤية الصور.","regions":"اختر المنطقة","spotsCount":"عدد الأماكن: %d","add":"أضف إلى الرحلة","added":"تمت الإضافة (إزالة)","typical":"مدة الزيارة: نحو %@ ساعة","wiki":"الصورة والنص: ويكيبيديا (عرض المصدر)","mapPlace":"عرض على الخريطة","selected":"أماكنك","make":"إنشاء البرنامج","needPlace":"أضف مكانًا واحدًا على الأقل.","resultTitle":"البرنامج المقترح","day":"اليوم %d","arrive":"الوصول","depart":"رحلة العودة","continued":" (تتمة)","stay":"الإقامة قرب","free":"يوم حر","freeHint":"للتنزه أو التسوق أو عند سوء الطقس.","modeFlight":"رحلة جوية داخلية","modeRail":"شينكانسن أو قطار سريع","modeLocal":"قطار أو حافلة","modeShort":"سيرًا أو بسيارة أجرة","route":"عرض المسار والوقت على الخريطة","map":"الخريطة","skipped":"لم تُدرج: الأيام غير كافية","skippedHint":"أضف أيامًا أو أزل مكانًا آخر.","tooShort":"الأيام لا تكفي للزيارة. أضف أيامًا.","note":"الترتيب والأيام للاسترشاد فقط. تحقق من أوقات التنقل على الخريطة.","summary":"مسار يشمل %d من الأماكن","remove":"إزالة","nearOpen":"أماكن ومأكولات قريبة","nearTagline":"بحث تلقائي حسب موقعك","nearNote":"اعثر على معالم وفعاليات ومأكولات مثل الرامن والسوشي بالقرب منك.","popularAreas":"مناطق شهيرة","resume":"متابعة البرنامج المحفوظ","loading":"جارٍ التحميل…","hokkaido":"هوكايدو","tohoku":"توهوكو","kanto":"كانتو (طوكيو)","chubu":"تشوبو (جبل فوجي، هوكوريكو، ناغانو)","kansai":"كانساي (كيوتو، أوساكا، نارا)","chugoku":"تشوغوكو وشيكوكو","kyushu":"كيوشو","okinawa":"أوكيناوا"},"he":{"open":"תכנון אוטומטי של הטיול ליפן","tagline":"לפי המקומות שתרצו לראות","start":"הקישו כדי להתחיל","entryNote":"הוסיפו אתרים ואנו נתכנן את הסדר ואת הימים. כ-100 מקומות פופולריים עם תמונות.","intro":"מלאו ① שדות תעופה ② משך הטיול ③ אתרים, והקישו על „יצירת מסלול”.","arrival":"① שדה תעופה בהגעה","sameReturn":"חזרה מאותו שדה תעופה","departure":"שדה תעופה ביציאה","days":"② משך הטיול","nightsDays":"לילות: %d, ימים: %d","places":"③ אתרים שתרצו לראות (ללא הגבלה)","searchHint":"שם האתר (למשל Fushimi Inari)","search":"חיפוש","results":"תוצאות (הקישו להוספה)","notFound":"לא נמצא דבר ביפן. נסו שם אחר.","browse":"עיון באתרים עם תמונות (כ-100)","browseNote":"מקומות פופולריים מהרשתות החברתיות. בחרו אזור כדי לראות תמונות.","regions":"בחירת אזור","spotsCount":"%d מקומות","add":"הוספה לטיול","added":"נוסף (הסרה)","typical":"משך ביקור: כ-%@ שעות","wiki":"תמונה וטקסט: ויקיפדיה (למקור)","mapPlace":"הצגה במפה","selected":"האתרים שלכם","make":"יצירת מסלול","needPlace":"הוסיפו לפחות אתר אחד.","resultTitle":"מסלול מומלץ","day":"יום %d","arrive":"הגעה","depart":"טיסה הביתה","continued":" (המשך)","stay":"לינה באזור","free":"יום חופשי","freeHint":"לטיול בסביבה, לקניות או למזג אוויר גרוע.","modeFlight":"טיסת פנים","modeRail":"שינקנסן או רכבת מהירה","modeLocal":"רכבת או אוטובוס","modeShort":"ברגל או במונית","route":"מסלול וזמן במפה","map":"מפה","skipped":"לא נכלל: אין מספיק ימים","skippedHint":"הוסיפו ימים או הסירו אתר אחר.","tooShort":"אין די ימים לטיול. הוסיפו ימים.","note":"הסדר והימים הם הנחיה בלבד. בדקו זמני נסיעה במפה.","summary":"מסלול דרך %d אתרים","remove":"הסרה","nearOpen":"אתרים ואוכל בסביבה","nearTagline":"חיפוש אוטומטי לפי המיקום שלכם","nearNote":"מצאו בסביבה אתרים, אירועים ומאכלים כמו ראמן וסושי.","popularAreas":"אזורים פופולריים","resume":"המשך המסלול השמור","loading":"טוען…","hokkaido":"הוקאידו","tohoku":"טוהוקו","kanto":"קאנטו (טוקיו)","chubu":"צ'ובו (פוג'י, הוקוריקו, נגאנו)","kansai":"קנסאי (קיוטו, אוסקה, נארה)","chugoku":"צ'וגוקו ושיקוקו","kyushu":"קיושו","okinawa":"אוקינאווה"},"el":{"open":"Αυτόματο πρόγραμμα ταξιδιού στην Ιαπωνία","tagline":"Με βάση όσα θέλετε να δείτε","start":"Πατήστε για έναρξη","entryNote":"Προσθέστε αξιοθέατα και οργανώνουμε τη σειρά και κάθε ημέρα. Περίπου 100 δημοφιλή μέρη με φωτογραφίες.","intro":"Συμπληρώστε ① αεροδρόμια ② διάρκεια ③ αξιοθέατα και πατήστε «Δημιουργία προγράμματος».","arrival":"① Αεροδρόμιο άφιξης","sameReturn":"Επιστροφή από το ίδιο αεροδρόμιο","departure":"Αεροδρόμιο αναχώρησης","days":"② Διάρκεια ταξιδιού","nightsDays":"%d νύχτες, %d ημέρες","places":"③ Αξιοθέατα που θέλετε να δείτε (όσα θέλετε)","searchHint":"Όνομα αξιοθέατου (π.χ. Fushimi Inari)","search":"Αναζήτηση","results":"Αποτελέσματα (πατήστε για προσθήκη)","notFound":"Δεν βρέθηκε κάτι στην Ιαπωνία. Δοκιμάστε άλλο όνομα.","browse":"Αξιοθέατα με φωτογραφίες (περίπου 100)","browseNote":"Δημοφιλή μέρη από τα κοινωνικά δίκτυα. Επιλέξτε περιοχή για φωτογραφίες.","regions":"Επιλέξτε περιοχή","spotsCount":"%d μέρη","add":"Προσθήκη στο ταξίδι","added":"Προστέθηκε (αφαίρεση)","typical":"Επίσκεψη: περίπου %@ ώρες","wiki":"Φωτογραφία και κείμενο: Βικιπαίδεια (πηγή)","mapPlace":"Προβολή στον χάρτη","selected":"Τα αξιοθέατά σας","make":"Δημιουργία προγράμματος","needPlace":"Προσθέστε τουλάχιστον ένα αξιοθέατο.","resultTitle":"Προτεινόμενο πρόγραμμα","day":"Ημέρα %d","arrive":"Άφιξη","depart":"Πτήση επιστροφής","continued":" (συνέχεια)","stay":"Διαμονή κοντά σε","free":"Ελεύθερη ημέρα","freeHint":"Για βόλτες, αγορές ή κακοκαιρία.","modeFlight":"Πτήση εσωτερικού","modeRail":"Σινκανσέν ή ταχεία","modeLocal":"Τρένο ή λεωφορείο","modeShort":"Με τα πόδια ή ταξί","route":"Διαδρομή και χρόνος στον χάρτη","map":"Χάρτης","skipped":"Εκτός προγράμματος: δεν φτάνουν οι ημέρες","skippedHint":"Προσθέστε ημέρες ή αφαιρέστε άλλο αξιοθέατο.","tooShort":"Λίγες ημέρες για περιήγηση. Προσθέστε ημέρες.","note":"Η σειρά και οι ημέρες είναι ενδεικτικές. Ελέγξτε τους χρόνους στον χάρτη.","summary":"Διαδρομή με %d αξιοθέατα","remove":"Αφαίρεση","nearOpen":"Αξιοθέατα και φαγητό κοντά σας","nearTagline":"Αναζήτηση από την τοποθεσία σας","nearNote":"Βρείτε κοντά σας αξιοθέατα, εκδηλώσεις και πιάτα όπως ράμεν και σούσι.","popularAreas":"Δημοφιλείς περιοχές","resume":"Συνέχεια αποθηκευμένου προγράμματος","loading":"Φόρτωση…","hokkaido":"Χοκάιντο","tohoku":"Τοχόκου","kanto":"Καντό (Τόκιο)","chubu":"Τσούμπου (Φούτζι, Χοκουρίκου, Ναγκάνο)","kansai":"Κανσάι (Κιότο, Οσάκα, Νάρα)","chugoku":"Τσουγκόκου και Σικόκου","kyushu":"Κιούσου","okinawa":"Οκινάουα"},"hi":{"open":"जापान यात्रा की योजना अपने आप बनाएँ","tagline":"जो जगहें देखनी हैं, उन्हीं से","start":"शुरू करने के लिए टैप करें","entryNote":"देखने की जगहें जोड़ें, हम क्रम और हर दिन की योजना बनाएँगे। फ़ोटो सहित लगभग 100 लोकप्रिय जगहें।","intro":"① हवाई अड्डा ② दिन ③ जगहें भरें, फिर “यात्रा योजना बनाएँ” टैप करें।","arrival":"① आगमन हवाई अड्डा","sameReturn":"वापसी उसी हवाई अड्डे से","departure":"वापसी का हवाई अड्डा","days":"② यात्रा की अवधि","nightsDays":"%d रात, %d दिन","places":"③ देखने की जगहें (जितनी चाहें)","searchHint":"जगह का नाम (जैसे Fushimi Inari)","search":"खोजें","results":"परिणाम (जोड़ने के लिए टैप करें)","notFound":"जापान में नहीं मिला। दूसरा नाम आज़माएँ।","browse":"फ़ोटो से जगहें खोजें (लगभग 100)","browseNote":"सोशल मीडिया पर लोकप्रिय जगहें। फ़ोटो देखने के लिए क्षेत्र चुनें।","regions":"क्षेत्र चुनें","spotsCount":"%d जगहें","add":"यात्रा में जोड़ें","added":"जोड़ा गया (हटाएँ)","typical":"घूमने का समय: लगभग %@ घंटे","wiki":"फ़ोटो और जानकारी: विकिपीडिया (स्रोत देखें)","mapPlace":"मानचित्र पर देखें","selected":"आपकी चुनी जगहें","make":"यात्रा योजना बनाएँ","needPlace":"कम से कम एक जगह जोड़ें।","resultTitle":"सुझाई गई यात्रा योजना","day":"दिन %d","arrive":"आगमन","depart":"वापसी की उड़ान","continued":" (जारी)","stay":"ठहरने का क्षेत्र","free":"खाली दिन","freeHint":"आसपास घूमने, खरीदारी या खराब मौसम के लिए।","modeFlight":"घरेलू उड़ान","modeRail":"शिंकानसेन या एक्सप्रेस ट्रेन","modeLocal":"ट्रेन या बस","modeShort":"पैदल या टैक्सी","route":"मानचित्र पर रास्ता और समय देखें","map":"मानचित्र","skipped":"शामिल नहीं: दिन कम हैं","skippedHint":"दिन बढ़ाएँ या कोई दूसरी जगह हटाएँ।","tooShort":"घूमने के लिए दिन कम हैं। कृपया दिन बढ़ाएँ।","note":"क्रम और दिन केवल मार्गदर्शन के लिए हैं। यात्रा का समय मानचित्र पर देखें।","summary":"%d जगहों का मार्ग","remove":"हटाएँ","nearOpen":"आसपास की जगहें और खाना","nearTagline":"आपके स्थान से अपने आप खोज","nearNote":"आसपास की जगहें, कार्यक्रम और रामेन, सुशी जैसे व्यंजन खोजें।","popularAreas":"लोकप्रिय इलाके","resume":"सहेजी गई योजना जारी रखें","loading":"लोड हो रहा है…","hokkaido":"होक्काइडो","tohoku":"तोहोकू","kanto":"कांतो (टोक्यो)","chubu":"चूबू (माउंट फ़ूजी, होकुरिकु, नागानो)","kansai":"कंसाई (क्योटो, ओसाका, नारा)","chugoku":"चूगोकू और शिकोकू","kyushu":"क्यूशू","okinawa":"ओकिनावा"},"ne":{"open":"जापान यात्राको योजना आफैँ बनाउनुहोस्","tagline":"हेर्न चाहेका ठाउँहरूबाट","start":"सुरु गर्न ट्याप गर्नुहोस्","entryNote":"हेर्ने ठाउँहरू थप्नुहोस्, हामी क्रम र हरेक दिनको योजना बनाउँछौँ। फोटोसहित करिब १०० लोकप्रिय ठाउँ।","intro":"① विमानस्थल ② दिन ③ ठाउँ भर्नुहोस्, अनि “योजना बनाउनुहोस्” ट्याप गर्नुहोस्।","arrival":"① आगमन विमानस्थल","sameReturn":"फिर्ता पनि त्यही विमानस्थलबाट","departure":"फिर्ता विमानस्थल","days":"② यात्रा अवधि","nightsDays":"%d रात, %d दिन","places":"③ हेर्न चाहेका ठाउँ (जति पनि)","searchHint":"ठाउँको नाम (जस्तै Fushimi Inari)","search":"खोज्नुहोस्","results":"नतिजा (थप्न ट्याप गर्नुहोस्)","notFound":"जापानमा भेटिएन। अर्को नाम प्रयोग गर्नुहोस्।","browse":"फोटोबाट ठाउँ खोज्नुहोस् (करिब १००)","browseNote":"सामाजिक सञ्जालमा लोकप्रिय ठाउँहरू। फोटो हेर्न क्षेत्र छान्नुहोस्।","regions":"क्षेत्र छान्नुहोस्","spotsCount":"%d ठाउँ","add":"यात्रामा थप्नुहोस्","added":"थपियो (हटाउनुहोस्)","typical":"घुम्ने समय: करिब %@ घण्टा","wiki":"फोटो र विवरण: विकिपिडिया (स्रोत हेर्नुहोस्)","mapPlace":"नक्सामा हेर्नुहोस्","selected":"तपाईंका ठाउँहरू","make":"योजना बनाउनुहोस्","needPlace":"कम्तीमा एउटा ठाउँ थप्नुहोस्।","resultTitle":"सिफारिस गरिएको यात्रा योजना","day":"दिन %d","arrive":"आगमन","depart":"फिर्ता उडान","continued":" (क्रमशः)","stay":"बस्ने क्षेत्र","free":"खाली दिन","freeHint":"वरपर घुम्न, किनमेल वा खराब मौसमका लागि।","modeFlight":"आन्तरिक उडान","modeRail":"शिन्कान्सेन वा एक्सप्रेस रेल","modeLocal":"रेल वा बस","modeShort":"पैदल वा ट्याक्सी","route":"नक्सामा बाटो र समय हेर्नुहोस्","map":"नक्सा","skipped":"समावेश भएन: दिन पुगेन","skippedHint":"दिन थप्नुहोस् वा अर्को ठाउँ हटाउनुहोस्।","tooShort":"घुम्न दिन पुग्दैन। कृपया दिन थप्नुहोस्।","note":"क्रम र दिन मार्गदर्शन मात्र हुन्। यात्रा समय नक्सामा हेर्नुहोस्।","summary":"%d ठाउँको मार्ग","remove":"हटाउनुहोस्","nearOpen":"नजिकका ठाउँ र खाना","nearTagline":"तपाईंको स्थानबाट स्वतः खोज","nearNote":"नजिकका ठाउँ, कार्यक्रम र रामेन, सुशीजस्ता खाना खोज्नुहोस्।","popularAreas":"लोकप्रिय क्षेत्र","resume":"सुरक्षित योजना जारी राख्नुहोस्","loading":"लोड हुँदैछ…","hokkaido":"होक्काइडो","tohoku":"तोहोकु","kanto":"कान्तो (टोकियो)","chubu":"चुबु (फुजी, होकुरिकु, नागानो)","kansai":"कन्साई (क्योटो, ओसाका, नारा)","chugoku":"चुगोकु र शिकोकु","kyushu":"क्युशु","okinawa":"ओकिनावा"},"bn":{"open":"জাপান ভ্রমণের পরিকল্পনা নিজে থেকেই তৈরি করুন","tagline":"যে জায়গাগুলো দেখতে চান, সেখান থেকে","start":"শুরু করতে ট্যাপ করুন","entryNote":"দেখার জায়গা যোগ করুন, আমরা ক্রম ও প্রতিদিনের পরিকল্পনা করব। ছবিসহ প্রায় ১০০টি জনপ্রিয় জায়গা।","intro":"① বিমানবন্দর ② দিন ③ জায়গা দিন, তারপর “পরিকল্পনা তৈরি করুন” ট্যাপ করুন।","arrival":"① আগমনের বিমানবন্দর","sameReturn":"একই বিমানবন্দর থেকে ফেরা","departure":"ফেরার বিমানবন্দর","days":"② ভ্রমণের সময়কাল","nightsDays":"%d রাত, %d দিন","places":"③ যে জায়গা দেখতে চান (যত খুশি)","searchHint":"জায়গার নাম (যেমন Fushimi Inari)","search":"খুঁজুন","results":"ফলাফল (যোগ করতে ট্যাপ করুন)","notFound":"জাপানে পাওয়া যায়নি। অন্য নাম দিয়ে চেষ্টা করুন।","browse":"ছবি দেখে জায়গা খুঁজুন (প্রায় ১০০টি)","browseNote":"সামাজিক মাধ্যমে জনপ্রিয় জায়গা। ছবি দেখতে অঞ্চল বেছে নিন।","regions":"অঞ্চল বেছে নিন","spotsCount":"%dটি জায়গা","add":"ভ্রমণে যোগ করুন","added":"যোগ হয়েছে (সরান)","typical":"দেখার সময়: প্রায় %@ ঘণ্টা","wiki":"ছবি ও তথ্য: উইকিপিডিয়া (উৎস দেখুন)","mapPlace":"মানচিত্রে দেখুন","selected":"আপনার জায়গাগুলো","make":"পরিকল্পনা তৈরি করুন","needPlace":"অন্তত একটি জায়গা যোগ করুন।","resultTitle":"প্রস্তাবিত ভ্রমণ পরিকল্পনা","day":"দিন %d","arrive":"আগমন","depart":"ফেরার ফ্লাইট","continued":" (চলমান)","stay":"থাকার এলাকা","free":"অবসর দিন","freeHint":"আশপাশে ঘোরা, কেনাকাটা বা খারাপ আবহাওয়ার জন্য।","modeFlight":"অভ্যন্তরীণ ফ্লাইট","modeRail":"শিনকানসেন বা এক্সপ্রেস ট্রেন","modeLocal":"ট্রেন বা বাস","modeShort":"হেঁটে বা ট্যাক্সিতে","route":"মানচিত্রে পথ ও সময় দেখুন","map":"মানচিত্র","skipped":"বাদ পড়েছে: দিন কম","skippedHint":"দিন বাড়ান বা অন্য জায়গা সরান।","tooShort":"ঘোরার জন্য দিন কম। দিন বাড়ান।","note":"ক্রম ও দিন শুধু নির্দেশনার জন্য। যাত্রার সময় মানচিত্রে দেখুন।","summary":"%dটি জায়গার রুট","remove":"সরান","nearOpen":"কাছাকাছি জায়গা ও খাবার","nearTagline":"আপনার অবস্থান থেকে স্বয়ংক্রিয় খোঁজ","nearNote":"কাছাকাছি জায়গা, অনুষ্ঠান এবং রামেন, সুশির মতো খাবার খুঁজুন।","popularAreas":"জনপ্রিয় এলাকা","resume":"সংরক্ষিত পরিকল্পনা চালিয়ে যান","loading":"লোড হচ্ছে…","hokkaido":"হোক্কাইদো","tohoku":"তোহোকু","kanto":"কান্তো (টোকিও)","chubu":"চুবু (ফুজি, হোকুরিকু, নাগানো)","kansai":"কানসাই (কিয়োতো, ওসাকা, নারা)","chugoku":"চুগোকু ও শিকোকু","kyushu":"কিউশু","okinawa":"ওকিনাওয়া"},"ur":{"open":"جاپان کے سفر کا منصوبہ خودکار بنائیں","tagline":"اپنی پسند کے مقامات سے","start":"شروع کرنے کے لیے ٹیپ کریں","entryNote":"دیکھنے کی جگہیں شامل کریں، ہم ترتیب اور ہر دن کا منصوبہ بنائیں گے۔ تصاویر کے ساتھ تقریباً 100 مشہور مقامات۔","intro":"① ہوائی اڈا ② دن ③ مقامات بھریں، پھر ”منصوبہ بنائیں“ ٹیپ کریں۔","arrival":"① آمد کا ہوائی اڈا","sameReturn":"اسی ہوائی اڈے سے واپسی","departure":"واپسی کا ہوائی اڈا","days":"② سفر کی مدت","nightsDays":"%d راتیں، %d دن","places":"③ جو مقامات دیکھنے ہیں (جتنے چاہیں)","searchHint":"مقام کا نام (مثلاً Fushimi Inari)","search":"تلاش","results":"نتائج (شامل کرنے کے لیے ٹیپ کریں)","notFound":"جاپان میں نہیں ملا۔ کوئی اور نام آزمائیں۔","browse":"تصاویر سے مقامات دیکھیں (تقریباً 100)","browseNote":"سوشل میڈیا پر مشہور مقامات۔ تصاویر کے لیے علاقہ منتخب کریں۔","regions":"علاقہ منتخب کریں","spotsCount":"%d مقامات","add":"سفر میں شامل کریں","added":"شامل ہے (ہٹائیں)","typical":"سیر کا وقت: تقریباً %@ گھنٹے","wiki":"تصویر اور معلومات: ویکیپیڈیا (ماخذ دیکھیں)","mapPlace":"نقشے پر دیکھیں","selected":"آپ کے مقامات","make":"منصوبہ بنائیں","needPlace":"کم از کم ایک مقام شامل کریں۔","resultTitle":"تجویز کردہ سفری منصوبہ","day":"دن %d","arrive":"آمد","depart":"واپسی کی پرواز","continued":" (جاری)","stay":"قیام کا علاقہ","free":"فارغ دن","freeHint":"آس پاس گھومنے، خریداری یا خراب موسم کے لیے۔","modeFlight":"اندرونِ ملک پرواز","modeRail":"شنکانسن یا ایکسپریس ٹرین","modeLocal":"ٹرین یا بس","modeShort":"پیدل یا ٹیکسی","route":"نقشے پر راستہ اور وقت دیکھیں","map":"نقشہ","skipped":"شامل نہیں: دن کم ہیں","skippedHint":"دن بڑھائیں یا کوئی اور مقام ہٹائیں۔","tooShort":"سیر کے لیے دن کم ہیں۔ براہِ کرم دن بڑھائیں۔","note":"ترتیب اور دن صرف رہنمائی کے لیے ہیں۔ سفر کا وقت نقشے پر دیکھیں۔","summary":"%d مقامات کا راستہ","remove":"ہٹائیں","nearOpen":"قریبی مقامات اور کھانے","nearTagline":"آپ کے مقام سے خودکار تلاش","nearNote":"قریب کے مقامات، تقریبات اور رامین، سوشی جیسے کھانے تلاش کریں۔","popularAreas":"مشہور علاقے","resume":"محفوظ منصوبہ جاری رکھیں","loading":"لوڈ ہو رہا ہے…","hokkaido":"ہوکائیدو","tohoku":"توہوکو","kanto":"کانتو (ٹوکیو)","chubu":"چوبو (ماؤنٹ فوجی، ہوکوریکو، ناگانو)","kansai":"کانسائی (کیوتو، اوساکا، نارا)","chugoku":"چوگوکو اور شیکوکو","kyushu":"کیوشو","okinawa":"اوکیناوا"},"si":{"open":"ජපන් සංචාරය ස්වයංක්‍රීයව සැලසුම් කරන්න","tagline":"ඔබට බැලීමට අවශ්‍ය තැන් අනුව","start":"ආරම්භ කිරීමට තට්ටු කරන්න","entryNote":"බැලීමට අවශ්‍ය තැන් එක් කරන්න, අපි අනුපිළිවෙල හා දිනපතා සැලැස්ම සාදමු. ඡායාරූප සහිත ජනප්‍රිය ස්ථාන 100ක් පමණ.","intro":"① ගුවන්තොටුපළ ② දින ගණන ③ ස්ථාන පුරවා “සැලැස්ම සාදන්න” තට්ටු කරන්න.","arrival":"① පැමිණෙන ගුවන්තොටුපළ","sameReturn":"ආපසු යන්නේත් එම ගුවන්තොටුපළෙන්","departure":"පිටවන ගුවන්තොටුපළ","days":"② සංචාරයේ කාලය","nightsDays":"රාත්‍රී %d, දින %d","places":"③ බැලීමට අවශ්‍ය ස්ථාන (ඕනෑම ගණනක්)","searchHint":"ස්ථානයේ නම (උදා. Fushimi Inari)","search":"සොයන්න","results":"ප්‍රතිඵල (එක් කිරීමට තට්ටු කරන්න)","notFound":"ජපානයේ හමු නොවීය. වෙනත් නමක් උත්සාහ කරන්න.","browse":"ඡායාරූප මගින් ස්ථාන සොයන්න (100ක් පමණ)","browseNote":"සමාජ මාධ්‍යවල ජනප්‍රිය ස්ථාන. ඡායාරූප බැලීමට කලාපයක් තෝරන්න.","regions":"කලාපයක් තෝරන්න","spotsCount":"ස්ථාන %d","add":"සංචාරයට එක් කරන්න","added":"එක් කළා (ඉවත් කරන්න)","typical":"නැරඹීමට: පැය %@ක් පමණ","wiki":"ඡායාරූප හා විස්තර: විකිපීඩියා (මූලාශ්‍රය)","mapPlace":"සිතියමේ බලන්න","selected":"ඔබේ ස්ථාන","make":"සැලැස්ම සාදන්න","needPlace":"අවම වශයෙන් එක් ස්ථානයක් එක් කරන්න.","resultTitle":"යෝජිත සංචාරක සැලැස්ම","day":"දිනය %d","arrive":"පැමිණීම","depart":"ආපසු ගුවන් ගමන","continued":" (ඉතිරිය)","stay":"නවාතැන් ප්‍රදේශය","free":"නිදහස් දිනය","freeHint":"අවට ඇවිදීමට, සාප්පු යාමට හෝ අයහපත් කාලගුණයට.","modeFlight":"දේශීය ගුවන් ගමන","modeRail":"ෂින්කන්සෙන් හෝ සීඝ්‍රගාමී දුම්රිය","modeLocal":"දුම්රිය හෝ බස්","modeShort":"පයින් හෝ ටැක්සි","route":"මාර්ගය හා කාලය සිතියමේ බලන්න","map":"සිතියම","skipped":"ඇතුළත් නැත: දින මදි","skippedHint":"දින එක් කරන්න හෝ වෙනත් ස්ථානයක් ඉවත් කරන්න.","tooShort":"නැරඹීමට දින මදි. දින එක් කරන්න.","note":"අනුපිළිවෙල හා දින මඟපෙන්වීමක් පමණි. ගමන් කාලය සිතියමෙන් පරීක්ෂා කරන්න.","summary":"ස්ථාන %dක් හරහා මාර්ගය","remove":"ඉවත් කරන්න","nearOpen":"අවට ස්ථාන හා ආහාර","nearTagline":"ඔබේ ස්ථානයෙන් ස්වයංක්‍රීය සෙවීම","nearNote":"අවට ස්ථාන, උත්සව සහ රාමෙන්, සුෂි වැනි ආහාර සොයන්න.","popularAreas":"ජනප්‍රිය ප්‍රදේශ","resume":"සුරැකි සැලැස්ම දිගටම","loading":"පූරණය වෙමින්…","hokkaido":"හොක්කයිදෝ","tohoku":"තොහොකු","kanto":"කන්තෝ (ටෝකියෝ)","chubu":"චූබු (ෆුජි, හොකුරිකු, නගානෝ)","kansai":"කන්සයි (කියෝතෝ, ඔසාකා, නාරා)","chugoku":"චූගොකු සහ ෂිකොකු","kyushu":"කියුෂු","okinawa":"ඔකිනාවා"},"my":{"open":"ဂျပန်ခရီးစဉ်ကို အလိုအလျောက် စီစဉ်ရန်","tagline":"သွားလိုသော နေရာများမှ","start":"စတင်ရန် နှိပ်ပါ","entryNote":"သွားလိုသောနေရာများ ထည့်ပါ။ အစီအစဉ်နှင့် နေ့စဉ်ခရီးစဉ်ကို ကျွန်ုပ်တို့ စီစဉ်ပေးမည်။ ဓာတ်ပုံပါ လူကြိုက်များသောနေရာ ၁၀၀ ခန့်။","intro":"① လေဆိပ် ② ရက် ③ နေရာများ ဖြည့်ပြီး “ခရီးစဉ်ပြုလုပ်ရန်” ကို နှိပ်ပါ။","arrival":"① ဆိုက်ရောက်လေဆိပ်","sameReturn":"တူညီသောလေဆိပ်မှ ပြန်မည်","departure":"ပြန်မည့်လေဆိပ်","days":"② ခရီးကာလ","nightsDays":"%d ည %d ရက်","places":"③ သွားလိုသောနေရာများ (အကန့်အသတ်မရှိ)","searchHint":"နေရာအမည် (ဥပမာ Fushimi Inari)","search":"ရှာရန်","results":"ရလဒ်များ (ထည့်ရန် နှိပ်ပါ)","notFound":"ဂျပန်တွင် မတွေ့ပါ။ အခြားအမည်ဖြင့် စမ်းပါ။","browse":"ဓာတ်ပုံဖြင့် နေရာရှာရန် (၁၀၀ ခန့်)","browseNote":"လူမှုကွန်ရက်တွင် လူကြိုက်များသောနေရာများ။ ဓာတ်ပုံကြည့်ရန် ဒေသရွေးပါ။","regions":"ဒေသရွေးရန်","spotsCount":"နေရာ %d ခု","add":"ခရီးစဉ်ထဲ ထည့်ရန်","added":"ထည့်ပြီး (ဖယ်ရန်)","typical":"လည်ပတ်ချိန် - %@ နာရီခန့်","wiki":"ဓာတ်ပုံနှင့် အချက်အလက် - ဝီကီပီးဒီးယား (မူရင်းကြည့်ရန်)","mapPlace":"မြေပုံတွင် ကြည့်ရန်","selected":"သင်ရွေးထားသောနေရာများ","make":"ခရီးစဉ်ပြုလုပ်ရန်","needPlace":"အနည်းဆုံး တစ်နေရာ ထည့်ပါ။","resultTitle":"အကြံပြုခရီးစဉ်","day":"နေ့ %d","arrive":"ဆိုက်ရောက်","depart":"ပြန်လေယာဉ်","continued":" (အဆက်)","stay":"တည်းခိုရန်ဒေသ","free":"အားလပ်ရက်","freeHint":"အနီးအနားလည်ပတ်ရန်၊ စျေးဝယ်ရန် သို့မဟုတ် ရာသီဥတုဆိုးသည့်နေ့အတွက်။","modeFlight":"ပြည်တွင်းလေယာဉ်","modeRail":"ရှင်ကန်ဆန် သို့မဟုတ် အမြန်ရထား","modeLocal":"ရထား သို့မဟုတ် ဘတ်စ်ကား","modeShort":"လမ်းလျှောက် သို့မဟုတ် တက္ကစီ","route":"လမ်းကြောင်းနှင့် အချိန်ကို မြေပုံတွင် ကြည့်ရန်","map":"မြေပုံ","skipped":"မပါဝင်ပါ - ရက်မလောက်ပါ","skippedHint":"ရက်ထပ်ထည့်ပါ သို့မဟုတ် အခြားနေရာကို ဖယ်ပါ။","tooShort":"လည်ပတ်ရန် ရက်မလောက်ပါ။ ရက်ထပ်ထည့်ပါ။","note":"အစီအစဉ်နှင့် ရက်များသည် လမ်းညွှန်သာ ဖြစ်သည်။ ခရီးချိန်ကို မြေပုံတွင် စစ်ပါ။","summary":"နေရာ %d ခု ခရီးစဉ်","remove":"ဖယ်ရန်","nearOpen":"အနီးအနားရှိ နေရာနှင့် အစားအစာ","nearTagline":"သင့်တည်နေရာမှ အလိုအလျောက်ရှာဖွေ","nearNote":"အနီးရှိ နေရာများ၊ ပွဲများနှင့် ရာမန်၊ ဆူရှီ စသည့် အစားအစာများကို ရှာပါ။","popularAreas":"လူကြိုက်များသောဒေသများ","resume":"သိမ်းထားသောခရီးစဉ် ဆက်လုပ်ရန်","loading":"ဖွင့်နေသည်…","hokkaido":"ဟော့ကိုင်းဒိုး","tohoku":"တိုဟိုကု","kanto":"ကန်တို (တိုကျို)","chubu":"ချူဘု (ဖူဂျီ၊ ဟိုကုရိကု၊ နာဂါနို)","kansai":"ကန်ဆိုင်း (ကျိုတို၊ အိုဆာကာ၊ နာရာ)","chugoku":"ချူဂိုကုနှင့် ရှိကိုကု","kyushu":"ကျူရှူး","okinawa":"အိုကီနာဝါ"},"km":{"open":"រៀបចំដំណើរកម្សាន្តជប៉ុនដោយស្វ័យប្រវត្តិ","tagline":"ពីកន្លែងដែលអ្នកចង់ទៅ","start":"ចុចដើម្បីចាប់ផ្តើម","entryNote":"បន្ថែមកន្លែងចង់ទៅ យើងនឹងរៀបចំលំដាប់ និងកម្មវិធីប្រចាំថ្ងៃ។ កន្លែងពេញនិយមប្រហែល 100 មានរូបភាព។","intro":"បំពេញ ① ព្រលានយន្តហោះ ② ចំនួនថ្ងៃ ③ កន្លែង រួចចុច “បង្កើតកម្មវិធី”។","arrival":"① ព្រលានយន្តហោះមកដល់","sameReturn":"ត្រឡប់ពីព្រលានដដែល","departure":"ព្រលានយន្តហោះចាកចេញ","days":"② រយៈពេលដំណើរ","nightsDays":"%d យប់ %d ថ្ងៃ","places":"③ កន្លែងដែលចង់ទៅ (ប៉ុន្មានក៏បាន)","searchHint":"ឈ្មោះកន្លែង (ឧ. Fushimi Inari)","search":"ស្វែងរក","results":"លទ្ធផល (ចុចដើម្បីបន្ថែម)","notFound":"រកមិនឃើញនៅជប៉ុនទេ។ សូមសាកឈ្មោះផ្សេង។","browse":"ស្វែងរកកន្លែងតាមរូបភាព (ប្រហែល 100)","browseNote":"កន្លែងពេញនិយមលើបណ្តាញសង្គម។ ជ្រើសតំបន់ដើម្បីមើលរូបភាព។","regions":"ជ្រើសតំបន់","spotsCount":"%d កន្លែង","add":"បន្ថែមទៅដំណើរ","added":"បានបន្ថែម (ដកចេញ)","typical":"រយៈពេលទស្សនា៖ ប្រហែល %@ ម៉ោង","wiki":"រូបភាព និងព័ត៌មាន៖ វិគីភីឌា (មើលប្រភព)","mapPlace":"មើលលើផែនទី","selected":"កន្លែងរបស់អ្នក","make":"បង្កើតកម្មវិធី","needPlace":"សូមបន្ថែមយ៉ាងហោចណាស់មួយកន្លែង។","resultTitle":"កម្មវិធីដែលណែនាំ","day":"ថ្ងៃទី %d","arrive":"មកដល់","depart":"ជើងហោះហើរត្រឡប់","continued":" (បន្ត)","stay":"តំបន់ស្នាក់នៅ","free":"ថ្ងៃទំនេរ","freeHint":"សម្រាប់ដើរលេង ទិញឥវ៉ាន់ ឬពេលអាកាសធាតុមិនល្អ។","modeFlight":"ជើងហោះហើរក្នុងស្រុក","modeRail":"ស៊ីនកាន់សេន ឬរថភ្លើងលឿន","modeLocal":"រថភ្លើង ឬរថយន្តក្រុង","modeShort":"ដើរ ឬតាក់ស៊ី","route":"មើលផ្លូវ និងពេលវេលាលើផែនទី","map":"ផែនទី","skipped":"មិនបានដាក់បញ្ចូល៖ ថ្ងៃមិនគ្រប់","skippedHint":"បន្ថែមថ្ងៃ ឬដកកន្លែងផ្សេងចេញ។","tooShort":"ថ្ងៃមិនគ្រប់សម្រាប់ទស្សនា។ សូមបន្ថែមថ្ងៃ។","note":"លំដាប់ និងថ្ងៃគ្រាន់តែជាការណែនាំ។ សូមពិនិត្យពេលធ្វើដំណើរលើផែនទី។","summary":"ផ្លូវឆ្លងកាត់ %d កន្លែង","remove":"ដកចេញ","nearOpen":"កន្លែងកម្សាន្ត និងអាហារនៅជិត","nearTagline":"ស្វែងរកស្វ័យប្រវត្តិពីទីតាំងអ្នក","nearNote":"ស្វែងរកកន្លែង ព្រឹត្តិការណ៍ និងអាហារដូចជា រ៉ាមេន ស៊ូស៊ី នៅជិតអ្នក។","popularAreas":"តំបន់ពេញនិយម","resume":"បន្តកម្មវិធីដែលបានរក្សាទុក","loading":"កំពុងផ្ទុក…","hokkaido":"ហុកកៃដូ","tohoku":"តុហុគុ","kanto":"កាន់តុ (តូក្យូ)","chubu":"ជូប៊ូ (ហ្វូជី ហុគុរិគុ ណាហ្គាណូ)","kansai":"កានសៃ (ក្យូតូ អូសាកា ណារ៉ា)","chugoku":"ជូហ្គុគុ និងស៊ីកូគុ","kyushu":"គ្យូស៊ូ","okinawa":"អូគីណាវ៉ា"}}
+"""#
+        return (try? JSONDecoder().decode([String: [String: String]].self, from: Data(json.utf8))) ?? [:]
+    }()
+    static func get(_ key: String, _ language: GuideLanguage) -> String? { values[language.rawValue]?[key] }
+}
+
+// Correction of a route's start or destination.
+private enum RoutePlaceCopy {
+    private static let strings: [String: [String]] = [
+        "fix": ["地図の場所が違う場合はここから変更", "지도 위치가 다르면 여기에서 변경", "地图位置不对时请在此更改", "Correct start or destination if needed", "หากตำแหน่งบนแผนที่ไม่ถูกต้อง แก้ไขที่นี่"],
+        "start": ["出発地を選んで確定", "출발지를 선택해 확정", "选择并确认出发地", "Confirm departure place", "เลือกและยืนยันจุดเริ่มต้น"],
+        "goal": ["目的地を選んで確定", "목적지를 선택해 확정", "选择并确认目的地", "Confirm destination", "เลือกและยืนยันจุดหมาย"],
+        "intro": ["実際に行く場所を選ぶと、移動時間を再計算します。", "실제로 갈 장소를 고르면 이동 시간을 다시 계산합니다.", "选择实际要去的地点后，会重新计算交通时间。", "Select the actual destination to recalculate travel times.", "เลือกสถานที่จริงเพื่อคำนวณเวลาเดินทางใหม่"],
+        "field": ["施設名・住所", "시설 이름·주소", "设施名称·地址", "Place or address", "ชื่อสถานที่หรือที่อยู่"],
+        "search": ["検索", "검색", "搜索", "Search", "ค้นหา"],
+        "empty": ["見つかりませんでした。施設名に市区町村や住所を加えて検索してください。", "찾지 못했습니다. 도시나 주소를 더해 다시 검색하세요.", "未找到。请加上城市或地址后重新搜索。", "No places found. Add the city or street address and search again.", "ไม่พบสถานที่ โปรดเพิ่มชื่อเมืองหรือที่อยู่แล้วค้นหาอีกครั้ง"],
+        "title": ["場所を確定", "장소 확정", "确认地点", "Confirm place", "ยืนยันสถานที่"]
+    ]
+    static func get(_ key: String, _ language: GuideLanguage) -> String {
+        if key == "search", let word = VisitorPlannerCopy.get("search", language) { return word }
+        return VisitorCopy.show(strings[key]?[language.index] ?? key, language: language)
     }
 }
