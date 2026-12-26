@@ -1176,6 +1176,8 @@ private struct PlannerView: View {
     // Three steps: choose (collapsible), review the plan, follow the day.
     @State private var editingSelection = false
     @State private var plannerTab = "plan"
+    @State private var hotelPickerOpen = false
+    @State private var dinnerPickerOpen = false
     @State private var hotelTravelMinutes: [String: TravelTime] = [:]
     @State private var hotelTravelLoading = false
     @State private var hotelTravelShortWalk = false
@@ -1641,8 +1643,10 @@ private struct PlannerView: View {
                                 // Step 1 is done: show it as one line with "Change".
                                 languageSelectionButton
                                 selectionSummaryBar
+                                    .id("summaryBar")
                             } else {
                                 plannerHeading
+                                    .id("plannerTop")
                                 controls
                                 if pickedCourse {
                                     journeyAction(ux("done"), systemImage: "checkmark.circle.fill",
@@ -1656,6 +1660,7 @@ private struct PlannerView: View {
                                 Text(ux("tabPlan")).tag("plan")
                                 Text(ux("tabGuide")).tag("guide")
                             }.pickerStyle(.segmented)
+                                .id("plannerTabs")
                             if plannerTab == "plan" {
                                 planTabContent
                             } else {
@@ -1667,16 +1672,28 @@ private struct PlannerView: View {
                     }
                     .background(journeyBackground)
                     .onChange(of: selectedJourneyStage) { _ in
-                        withAnimation { proxy.scrollTo("currentStage", anchor: .top) }
+                        centerSelectedPlace("plannerTabs")
                     }
                     .onChange(of: selectionFocusRequest) { _ in
                         let target = selectionFocusTarget
-                        // Allow the chosen card to replace the result list before scrolling.
-                        DispatchQueue.main.async {
-                            withAnimation(.easeInOut(duration: 0.25)) {
-                                proxy.scrollTo(target, anchor: .center)
+                        let request = selectionFocusRequest
+                        // Section headers go to the top edge; a chosen place keeps its heading visible.
+                        let anchor = target.hasPrefix("focused") ? UnitPoint(x: 0.5, y: 0.2) : UnitPoint.top
+                        // The page changes length when a section opens, closes or is
+                        // replaced by the chosen card. Scroll once the new layout is in
+                        // place, then once more after the opening animation has ended.
+                        for delay in [0.05, 0.45] {
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                guard request == selectionFocusRequest else { return }
+                                withAnimation(.easeInOut(duration: 0.25)) {
+                                    proxy.scrollTo(target, anchor: anchor)
+                                }
                             }
                         }
+                    }
+                    .onChange(of: plannerTab) { _ in centerSelectedPlace("plannerTabs") }
+                    .onChange(of: editingSelection) { editing in
+                        centerSelectedPlace(editing ? "plannerTop" : "summaryBar")
                     }
                 }
                 .navigationTitle("Japan Day Planner")
@@ -2270,6 +2287,7 @@ private struct PlannerView: View {
                 journeyAction(CompactPlannerCopy.otherHotel(language), systemImage: "arrow.triangle.2.circlepath",
                               accent: PlannerTheme.amber) {
                     showingOtherHotels = true
+                    centerSelectedPlace("hotelPicker")
                 }
             } else {
             // Most visitors already have a booking: typing it comes first,
@@ -2281,23 +2299,28 @@ private struct PlannerView: View {
                     .onSubmit {
                         if !hotelQuery.isEmpty {
                             showingOtherHotels = false
-                            centerSelectedPlace("focusedHotel")
+                            centerSelectedPlace("hotelPicker")
                         }
                     }
                 Text(journeyText("hotelInputNote")).font(.footnote).foregroundStyle(.secondary)
                 if !hotelQuery.isEmpty {
                     journeyAction(journeyText("chooseThisHotel"), systemImage: "checkmark.circle", accent: PlannerTheme.amber) {
                         showingOtherHotels = false
-                        centerSelectedPlace("focusedHotel")
+                        centerSelectedPlace("hotelPicker")
                     }
                     hotelTravelSummary
                 }
             }
             Divider()
             if !hotelSearching {
-                journeyAction(journeyText("findHotels"), systemImage: "magnifyingglass", accent: PlannerTheme.amber) { searchHotels() }
+                journeyAction(journeyText("findHotels"), systemImage: "magnifyingglass", accent: PlannerTheme.amber) {
+                    searchHotels()
+                    centerSelectedPlace("hotelSearch")
+                }
+                .id("hotelSearch")
             } else {
                 ProgressView(journeyText("searchingHotels"))
+                    .id("hotelSearch")
                 Button(ux("stopHotelSearch")) { cancelHotelSearch() }
                     .font(.subheadline.bold()).frame(maxWidth: .infinity, minHeight: 44)
             }
@@ -2328,7 +2351,7 @@ private struct PlannerView: View {
                     if let phone = hotel.phone, let url = URL(string: "tel:\(phone)") { journeyLink("\(extra("call")) · \(phone)", url: url, systemImage: "phone") }
                     journeyAction(isSelected ? hotelTravelText("selectedHotel") : journeyText("chooseThisHotel"), systemImage: "checkmark.circle", accent: PlannerTheme.amber, selected: isSelected) {
                         chooseSuggestedHotel(hotel)
-                        centerSelectedPlace("focusedHotel")
+                        centerSelectedPlace("hotelPicker")
                     }
                     if isSelected {
                         hotelTravelSummary
@@ -2344,7 +2367,7 @@ private struct PlannerView: View {
                 Text(hotelTravelText("selectedHotel")).font(.caption).foregroundStyle(journeyGold)
                 visibleChoice(hotel.name, selected: true) {
                     saveHotelValue("suggested")
-                    centerSelectedPlace("focusedHotel")
+                    centerSelectedPlace("hotelPicker")
                 }
                 hotelTravelSummary
                 Text(hotel.address).font(.subheadline).foregroundStyle(.secondary)
@@ -3132,7 +3155,10 @@ private struct PlannerView: View {
             if language != .ja {
                 Text(journeyText("webTranslationNote")).font(.footnote).foregroundStyle(.secondary)
             }
-            DisclosureGroup {
+            DisclosureGroup(isExpanded: Binding(get: { hotelPickerOpen }, set: { open in
+                withAnimation { hotelPickerOpen = open }
+                centerSelectedPlace("hotelPicker")
+            })) {
                 journeyHotelPicker
             } label: {
                 HStack(spacing: 12) {
@@ -3175,12 +3201,17 @@ private struct PlannerView: View {
             .tint(PlannerTheme.amber)
             .padding(6)
             .background(journeySurface, in: RoundedRectangle(cornerRadius: 19))
-            DisclosureGroup {
+            .id("hotelPicker")
+            DisclosureGroup(isExpanded: Binding(get: { dinnerPickerOpen }, set: { open in
+                withAnimation { dinnerPickerOpen = open }
+                centerSelectedPlace("dinnerPicker")
+            })) {
                 dinnerAreaPicker
             } label: {
                 Label(journeyText("dinnerPlan"), systemImage: "fork.knife")
                     .font(.headline).foregroundStyle(PlannerTheme.amber)
             }.padding(12).background(journeySurface, in: RoundedRectangle(cornerRadius: 16))
+            .id("dinnerPicker")
             journeyOverview
             Button { showingSummary = true } label: {
                 Label(ux("summary"), systemImage: "list.bullet.rectangle.portrait")
@@ -4169,6 +4200,10 @@ private struct PlannerView: View {
         pickedCourse = true
         showingSummary = false
         swapIndex = nil
+        hotelPickerOpen = false
+        dinnerPickerOpen = false
+        // The long course list is replaced by one line; show the page from there.
+        centerSelectedPlace("summaryBar")
     }
 
     private func courseButton(_ item: DayRoute) -> some View {
@@ -8966,7 +9001,8 @@ private enum TripStep {
     case arrive(TripPlace)
     case move(TripPlace, TripPlace, TripMoveMode)
     case visit(TripPlace, continued: Bool)
-    case stay(TripPlace)
+    case checkIn(TripPlace)
+    case stay(TripPlace, hotel: TripPlace?)
     case free(TripPlace)
     case depart(TripPlace)
 }
@@ -9183,11 +9219,18 @@ private enum TripPlanEngine {
         max(0.0625, place.hours / hoursPerDay)
     }
 
-    static func plan(places: [TripPlace], arrival: TripPlace, departure: TripPlace, days: Int) -> TripPlanResult {
+    /// `hotel` is where the trip starts after landing. `stays` holds the hotels
+    /// chosen for later nights, by the id of the last sight of that day.
+    static func plan(places: [TripPlace], arrival: TripPlace, departure: TripPlace, days: Int,
+                     hotel: TripPlace? = nil, stays: [String: TripPlace] = [:]) -> TripPlanResult {
+        let start = hotel ?? arrival
+        func layout(_ order: [TripPlace], arrival: TripPlace, departure: TripPlace, capacity: Double) -> [[TripStep]] {
+            Self.layout(order, arrival: arrival, departure: departure, capacity: capacity, hotel: hotel, stays: stays)
+        }
         let dayLimit = max(2, days)
         var kept = places
         var skipped: [TripPlace] = []
-        var order = optimizedOrder(kept, start: arrival, end: departure)
+        var order = optimizedOrder(kept, start: start, end: departure)
 
         // Not enough days even at a full pace: leave out the place whose
         // absence gives the shortest remaining route (far-off places first).
@@ -9196,8 +9239,8 @@ private enum TripPlanEngine {
             var bestScore = Double.infinity
             var bestOrder: [TripPlace] = []
             for (index, place) in order.enumerated() {
-                let rest = optimizedOrder(kept.filter { $0.id != place.id }, start: arrival, end: departure)
-                let score = routeCost(rest, start: arrival, end: departure) + place.hours * 0.01
+                let rest = optimizedOrder(kept.filter { $0.id != place.id }, start: start, end: departure)
+                let score = routeCost(rest, start: start, end: departure) + place.hours * 0.01
                 if score < bestScore {
                     bestScore = score
                     bestIndex = index
@@ -9224,9 +9267,10 @@ private enum TripPlanEngine {
         // Days still left over become free days at the last overnight area.
         if days.count >= 2 && days.count < dayLimit {
             var base = order.last ?? arrival
-            if case let .stay(place)? = days[days.count - 2].last { base = place }
+            var baseHotel: TripPlace?
+            if case let .stay(place, stayHotel)? = days[days.count - 2].last { base = place; baseHotel = stayHotel }
             for _ in 0..<(dayLimit - days.count) {
-                days.insert([.free(base), .stay(base)], at: days.count - 1)
+                days.insert([.free(base), .stay(base, hotel: baseHotel)], at: days.count - 1)
             }
         }
         return TripPlanResult(days: days, skipped: skipped, visitedCount: order.count)
@@ -9300,23 +9344,60 @@ private enum TripPlanEngine {
     /// Splits the ordered trip into days. Day 1 starts after arrival (about
     /// half a day is left); `capacity` is the share of a full day used for
     /// sightseeing and travel. A visit is not cut in two when it fits in a day.
-    static func layout(_ order: [TripPlace], arrival: TripPlace, departure: TripPlace, capacity: Double) -> [[TripStep]] {
+    static func layout(_ order: [TripPlace], arrival: TripPlace, departure: TripPlace, capacity: Double,
+                       hotel: TripPlace?, stays: [String: TripPlace]) -> [[TripStep]] {
         var days: [[TripStep]] = [[.arrive(arrival)]]
         var used = 0.5
         var here = arrival
+        // Where the traveller really sets off from: the hotel in the morning,
+        // otherwise the last place. The pace is counted from `here`, so
+        // choosing a hotel for one night never reshuffles the other days.
+        var origin = arrival
+        if let hotel {
+            days[0].append(.move(arrival, hotel, mode(arrival, hotel)))
+            days[0].append(.checkIn(hotel))
+            used += hours(arrival, hotel) / hoursPerDay
+            here = hotel
+            origin = hotel
+        }
+
+        // The hotel chosen for this night. Otherwise stay on in last night's
+        // hotel, or in the nearest chosen one, while the day ends near it.
+        var lastNight = hotel
+        func nightHotel() -> TripPlace? {
+            if let chosen = stays[here.id] { return chosen }
+            func isNear(_ place: TripPlace) -> Bool { distanceKm(here, place) <= 60 && mode(here, place) != .flight }
+            if let lastNight, isNear(lastNight) { return lastNight }
+            return stays.values.filter(isNear).min { distanceKm(here, $0) < distanceKm(here, $1) }
+        }
 
         func startNewDay() {
-            days[days.count - 1].append(.stay(here))
+            let night = nightHotel()
+            if let night, night.id != origin.id {
+                var from = origin
+                // Arriving in the area without time to visit: go straight to the hotel.
+                if case let .move(start, end, _)? = days[days.count - 1].last, end.id == here.id {
+                    days[days.count - 1].removeLast()
+                    from = start
+                }
+                if from.id != night.id {
+                    days[days.count - 1].append(.move(from, night, mode(from, night)))
+                }
+            }
+            days[days.count - 1].append(.stay(here, hotel: night))
             days.append([])
             used = 0
+            origin = night ?? here
+            lastNight = night
         }
 
         for place in order {
             let travel = hours(here, place) / hoursPerDay
             if used > 0 && used + travel > capacity + 0.1 { startNewDay() }
-            days[days.count - 1].append(.move(here, place, mode(here, place)))
+            days[days.count - 1].append(.move(origin, place, mode(origin, place)))
             used += travel
             here = place
+            origin = place
 
             var remaining = visitDays(place)
             var continued = false
@@ -9326,6 +9407,11 @@ private enum TripPlanEngine {
                 // than cutting a visit in two; longer visits start the next day.
                 if used > 0 && (room < 0.06 || (remaining <= 1.0 && remaining > room + 0.1)) {
                     startNewDay()
+                    if origin.id != place.id {
+                        // Back from last night's hotel to the sight.
+                        days[days.count - 1].append(.move(origin, place, mode(origin, place)))
+                        origin = place
+                    }
                     continue
                 }
                 let take = used == 0 ? min(remaining, 1.0) : (remaining <= room + 0.1 ? remaining : room)
@@ -9339,7 +9425,7 @@ private enum TripPlanEngine {
         // Allow time to reach the airport and check in on the last day.
         let finalTravel = hours(here, departure) / hoursPerDay + 0.25
         if used > 0 && used + finalTravel > 1.1 { startNewDay() }
-        days[days.count - 1].append(.move(here, departure, mode(here, departure)))
+        days[days.count - 1].append(.move(origin, departure, mode(origin, departure)))
         days[days.count - 1].append(.depart(departure))
         return days
     }
@@ -9813,6 +9899,8 @@ private struct MultiDayTripPlannerView: View {
     @AppStorage("japanDay.trip.days") private var tripDays = 7
     @AppStorage(TripSelectionKeys.spots) private var selectedCSV = ""
     @AppStorage(TripSelectionKeys.custom) private var customJSON = "[]"
+    @AppStorage("japanDay.trip.hotels.v1") private var hotelsJSON = "{}"
+    @State private var hotelRequest: TripHotelRequest?
     @State private var query = ""
     @State private var searching = false
     @State private var searchFailed = false
@@ -9842,6 +9930,87 @@ private struct MultiDayTripPlannerView: View {
         selectedIDs.compactMap { id in TripCatalog.spots.first { $0.id == id } } + customPlaces
     }
 
+    // "first" is the hotel the trip starts from; other keys are the last sight of a day.
+    private var hotels: [String: TripPlace] {
+        (try? JSONDecoder().decode([String: TripPlace].self, from: Data(hotelsJSON.utf8))) ?? [:]
+    }
+
+    private func setHotel(_ hotel: TripPlace?, for key: String, removing removed: TripPlace? = nil) {
+        var values = hotels
+        if let hotel {
+            values[key] = hotel
+        } else if let removed {
+            // One hotel can serve several nights; removing it clears all of them.
+            values = values.filter { $0.value.id != removed.id }
+        }
+        if let data = try? JSONEncoder().encode(values), let text = String(data: data, encoding: .utf8) {
+            hotelsJSON = text
+        }
+        // Rebuild a plan already on screen with the new hotel.
+        if result != nil { makePlan(hotels: values) }
+    }
+
+    private func makePlan(hotels values: [String: TripPlace]) {
+        result = TripPlanEngine.plan(places: chosenPlaces, arrival: arrival, departure: departure, days: tripDays,
+                                     hotel: values["first"], stays: values)
+    }
+
+    private func h(_ key: String) -> String { TripHotelText.get(key, language) }
+
+    private var hotelSection: some View {
+        card {
+            Label(h("title"), systemImage: "bed.double.fill")
+                .font(.headline).foregroundStyle(PlannerTheme.amber)
+                .fixedSize(horizontal: false, vertical: true)
+            if let hotel = hotels["first"] {
+                hotelCard(hotel, key: "first", near: arrival)
+            } else {
+                Text(h("intro")).font(.footnote).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                hotelButton(key: "first", near: arrival)
+            }
+        }
+    }
+
+    private func hotelButton(key: String, near: TripPlace) -> some View {
+        Button {
+            hotelRequest = TripHotelRequest(key: key, near: near)
+        } label: {
+            Label(h("pick"), systemImage: "magnifyingglass")
+                .font(.subheadline.bold())
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .foregroundStyle(.black)
+                .background(PlannerTheme.pink, in: RoundedRectangle(cornerRadius: 12))
+        }
+        .buttonStyle(.plain)
+    }
+
+    private func hotelCard(_ hotel: TripPlace, key: String, near: TripPlace) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(hotel.nameJa).font(.subheadline.bold()).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            if !hotel.areaJa.isEmpty {
+                Text(hotel.areaJa).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack(spacing: 20) {
+                if let url = TripLinks.map(hotel, language) {
+                    Button(t("map")) { presentedMap = PlannerMapRequest(url: url, title: hotel.nameJa) }
+                        .foregroundStyle(PlannerTheme.cyan)
+                }
+                Button(h("change")) { hotelRequest = TripHotelRequest(key: key, near: near) }
+                    .foregroundStyle(PlannerTheme.amber)
+                Button(t("remove")) { setHotel(nil, for: key, removing: hotel) }
+                    .foregroundStyle(PlannerTheme.coral)
+            }
+            .font(.footnote.bold())
+            .buttonStyle(.plain)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+    }
+
     private var arrival: TripPlace { TripCatalog.airport(arrivalID) }
     private var departure: TripPlace { TripCatalog.airport(sameAirport ? arrivalID : departureID) }
 
@@ -9854,6 +10023,7 @@ private struct MultiDayTripPlannerView: View {
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
                     airportSection
+                    hotelSection
                     daysSection
                     placesSection
                     selectedSection
@@ -9874,6 +10044,11 @@ private struct MultiDayTripPlannerView: View {
         }
         .navigationTitle(t("open"))
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(item: $hotelRequest) { request in
+            TripHotelPickerView(request: request, places: [arrival] + chosenPlaces, language: language) { hotel in
+                setHotel(hotel, for: request.key)
+            }
+        }
         .sheet(item: $presentedMap) { request in
             PlannerMapScreen(request: request, language: language)
         }
@@ -10104,7 +10279,7 @@ private struct MultiDayTripPlannerView: View {
                     needPlace = true
                     return
                 }
-                result = TripPlanEngine.plan(places: places, arrival: arrival, departure: departure, days: tripDays)
+                makePlan(hotels: hotels)
             } label: {
                 Label(t("make"), systemImage: "wand.and.stars")
                     .font(.headline)
@@ -10138,7 +10313,7 @@ private struct MultiDayTripPlannerView: View {
                         .padding(.horizontal, 12).padding(.vertical, 5)
                         .background(PlannerTheme.accent(index), in: Capsule())
                     ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
-                        stepRow(step)
+                        stepRow(step, day: index)
                     }
                 }
                 .padding(14)
@@ -10162,7 +10337,7 @@ private struct MultiDayTripPlannerView: View {
     }
 
     @ViewBuilder
-    private func stepRow(_ step: TripStep) -> some View {
+    private func stepRow(_ step: TripStep, day: Int) -> some View {
         switch step {
         case let .arrive(airport):
             row(icon: "airplane.arrival", color: PlannerTheme.cyan, title: t("arrive") + TripPlanText.colon(language) + airport.name(language))
@@ -10206,8 +10381,21 @@ private struct MultiDayTripPlannerView: View {
                     .buttonStyle(.plain)
                 }
             }
-        case let .stay(place):
-            row(icon: "bed.double.fill", color: PlannerTheme.pink, title: t("stay") + TripPlanText.colon(language) + place.area(language))
+        case let .checkIn(hotel):
+            row(icon: "bag.fill", color: PlannerTheme.pink, title: hotel.nameJa, detail: h("checkIn"))
+        case let .stay(place, hotel):
+            // The first night is the hotel the trip starts from.
+            let firstHotel = hotels["first"]
+            let key = day == 0 && (firstHotel == nil || hotel?.id == firstHotel?.id) ? "first" : place.id
+            VStack(alignment: .leading, spacing: 8) {
+                row(icon: "bed.double.fill", color: PlannerTheme.pink,
+                    title: hotel == nil ? t("stay") + TripPlanText.colon(language) + place.area(language) : h("stayAt"))
+                if let hotel {
+                    hotelCard(hotel, key: key, near: place)
+                } else {
+                    hotelButton(key: key, near: place)
+                }
+            }
         case let .free(place):
             row(icon: "sun.max.fill", color: PlannerTheme.amber, title: t("free") + TripPlanText.colon(language) + place.area(language), detail: t("freeHint"))
         case let .depart(airport):
@@ -10852,6 +11040,7 @@ private enum PlaceNameBook {
 
     static func placeName(_ place: TripPlace, _ language: GuideLanguage) -> String {
         if language == .ja { return place.nameJa }
+        if place.id.hasPrefix("hotel-") { return place.nameJa }
         if place.id.hasPrefix("custom-") {
             return native(place.nameJa, language)
                 ?? WikiPlaceNames.shared.title(place.nameJa, language) ?? place.nameJa
@@ -10874,7 +11063,7 @@ private enum PlaceNameBook {
     }
 
     static func areaName(_ place: TripPlace, _ language: GuideLanguage) -> String {
-        if language == .ja { return place.areaJa }
+        if language == .ja || place.id.hasPrefix("hotel-") { return place.areaJa }
         let custom = place.id.hasPrefix("custom-")
         if language == .en && !custom { return place.areaEn }
         let parts = place.areaJa.components(separatedBy: " ").filter { !$0.isEmpty }
@@ -11122,6 +11311,253 @@ private enum VisitorGuideCopy {
         case "@selectLunch": return VisitorActionCopy.text("selectLunch", language: language)
         case "@transit", "@walking", "@taxi": return CompactPlannerCopy.route(String(name.dropFirst()), language)
         default: return values[language.rawValue]?[name]
+        }
+    }
+}
+
+// MARK: - Hotels in the multi-day planner (TRIP_HOTEL_20261226)
+
+private struct TripHotelRequest: Identifiable {
+    let id = UUID()
+    let key: String
+    let near: TripPlace
+}
+
+private enum TripHotelText {
+    // [ja, ko, zh, en, th], then the shared sentence for the other languages.
+    private static let strings: [String: ([String], String)] = [
+        "title": (["最初に泊まるホテル（旅の起点）", "첫 숙소 (여행 출발점)", "第一晚的酒店（旅行起点）", "First hotel (where your trip starts)", "โรงแรมแรก (จุดเริ่มต้นทริป)"], "hotel.chooseNow"),
+        "intro": (["決まっているホテルは名前を入力、まだなら近くから選べます。ここを起点に回ります。空のままでも作れます。", "정해진 호텔은 이름을 입력하고, 아직이면 근처에서 고르세요. 이곳에서 여행이 시작됩니다. 비워 두어도 됩니다.", "已订酒店可输入名称，未定可从附近选择。行程将从这里出发，也可以留空。", "Enter the hotel you booked, or choose one nearby. Your trip starts from it. You can also leave this empty.", "พิมพ์ชื่อโรงแรมที่จองไว้ หรือเลือกจากบริเวณใกล้เคียง ทริปจะเริ่มจากที่นี่ เว้นว่างไว้ก็ได้"], "ux.hotelOptional"),
+        "pick": (["ホテルを選ぶ・入力する", "호텔 선택·입력", "选择或输入酒店", "Choose or enter a hotel", "เลือกหรือพิมพ์ชื่อโรงแรม"], "hotel.chooseNow"),
+        "own": (["決まっているホテルを入力", "정해진 호텔 입력", "输入已定的酒店", "Enter your own hotel", "ระบุโรงแรมของคุณ"], "journey.ownHotel"),
+        "field": (["ホテル名・住所", "호텔 이름·주소", "酒店名称或地址", "Hotel name or address", "ชื่อหรือที่อยู่โรงแรม"], "journey.hotelInput"),
+        "searching": (["ホテルを検索中…", "호텔 검색 중…", "正在搜索酒店…", "Searching for hotels…", "กำลังค้นหาโรงแรม…"], "journey.searchingHotels"),
+        "empty": (["見つかりませんでした。ホテル名に市区町村を加えるか、別の場所を選んでください。", "찾지 못했습니다. 호텔 이름에 도시를 더하거나 다른 장소를 고르세요.", "未找到。请在酒店名后加上城市，或选择其他地点。", "Nothing found. Add the city to the hotel name or pick another area.", "ไม่พบ ลองเพิ่มชื่อเมืองหรือเลือกบริเวณอื่น"], "journey.hotelsUnavailable"),
+        "choose": (["このホテルにする", "이 호텔로 하기", "选择这家酒店", "Choose this hotel", "เลือกโรงแรมนี้"], "hotel.chooseNow"),
+        "change": (["変更", "변경", "更改", "Change", "เปลี่ยน"], "ux.change"),
+        "checkIn": (["荷物を預ける・チェックイン", "짐 맡기기·체크인", "寄存行李或办理入住", "Drop your bags or check in", "ฝากกระเป๋าหรือเช็กอิน"], "hotel.selectedHotel"),
+        "stayAt": (["宿泊", "숙박", "住宿", "Overnight", "ที่พัก"], "hotel.selectedHotel"),
+        "note": (["ここでの選択は旅程用です。宿泊の予約はホテルの公式サイトなどで行ってください。", "일정용 선택입니다. 예약은 호텔 공식 사이트 등에서 하세요.", "此处选择仅用于行程，请在酒店官网等处预订。", "This is for your plan only. Book the room on the hotel's site.", "ใช้สำหรับแผนเที่ยวเท่านั้น โปรดจองห้องพักที่เว็บไซต์ของโรงแรม"], "journey.hotelChoiceNote")
+    ]
+    static func get(_ key: String, _ language: GuideLanguage) -> String {
+        guard let entry = strings[key] else { return key }
+        if key == "choose", let native = VisitorActionCopy.text("chooseThisHotel", language: language) { return native }
+        if let native = VisitorGuideCopy.get(entry.1, language) { return native }
+        return VisitorCopy.show(entry.0[language.index], language: language)
+    }
+}
+
+private enum TripHotelSearch {
+    /// Hotels around a point, nearest first.
+    static func nearby(_ place: TripPlace) async -> [TripPlace] {
+        let center = CLLocationCoordinate2D(latitude: place.lat, longitude: place.lng)
+        async let google = GooglePlacesGateway.shared.hotels(near: RoutePoint(center))
+        async let apple = appleHotels(center)
+        let found = await google.map { ConfirmedRoutePlace($0) } + apple
+        return unique(found).filter { TripPlanEngine.distanceKm($0, place) <= 30 }
+            .sorted { TripPlanEngine.distanceKm($0, place) < TripPlanEngine.distanceKm($1, place) }
+    }
+
+    /// A hotel the traveller already booked, by name or address.
+    static func named(_ text: String) async -> [TripPlace] {
+        async let google = GooglePlacesGateway.shared.search(text, near: nil, radius: 50_000)
+        async let apple = appleSearch(text)
+        return unique(await google.map { ConfirmedRoutePlace($0) } + apple)
+    }
+
+    private static func appleHotels(_ center: CLLocationCoordinate2D) async -> [ConfirmedRoutePlace] {
+        for radius in [3_000.0, 12_000.0] {
+            let request = MKLocalPointsOfInterestRequest(center: center, radius: radius)
+            request.pointOfInterestFilter = MKPointOfInterestFilter(including: [.hotel])
+            let items = (try? await MKLocalSearch(request: request).start())?.mapItems ?? []
+            if items.count >= 3 || radius > 10_000 { return items.map { ConfirmedRoutePlace($0) } }
+        }
+        return []
+    }
+
+    private static func appleSearch(_ text: String) async -> [ConfirmedRoutePlace] {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = text
+        request.resultTypes = [.address, .pointOfInterest]
+        request.region = MKCoordinateRegion(
+            center: CLLocationCoordinate2D(latitude: 36.2, longitude: 137.5),
+            span: MKCoordinateSpan(latitudeDelta: 22, longitudeDelta: 24))
+        return ((try? await MKLocalSearch(request: request).start())?.mapItems ?? []).map { ConfirmedRoutePlace($0) }
+    }
+
+    private static func unique(_ places: [ConfirmedRoutePlace]) -> [TripPlace] {
+        var kept: [TripPlace] = []
+        for place in places where !place.name.isEmpty && TripCatalog.isInJapan(place.coordinate) {
+            let hotel = TripPlace(
+                id: String(format: "hotel-%.5f,%.5f", place.latitude, place.longitude),
+                nameJa: place.name, nameEn: place.name, areaJa: place.address, areaEn: place.address,
+                lat: place.latitude, lng: place.longitude,
+                region: TripCatalog.nearestRegion(lat: place.latitude, lng: place.longitude),
+                hours: 0, wiki: "")
+            // The two map services often return the same building.
+            if !kept.contains(where: { $0.id == hotel.id || ($0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.2) }) {
+                kept.append(hotel)
+            }
+        }
+        return Array(kept.prefix(12))
+    }
+}
+
+private struct TripHotelPickerView: View {
+    let request: TripHotelRequest
+    let places: [TripPlace]
+    let language: GuideLanguage
+    let onSelect: (TripPlace) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var query = ""
+    @State private var anchor: TripPlace?
+    @State private var results: [TripPlace] = []
+    @State private var loading = false
+    @State private var searched = false
+    @State private var searchTask: Task<Void, Never>?
+    @State private var presentedMap: PlannerMapRequest?
+
+    private func h(_ key: String) -> String { TripHotelText.get(key, language) }
+    // The place asked about comes first, then the airport and the chosen sights.
+    private var anchors: [TripPlace] {
+        [request.near] + places.filter { $0.id != request.near.id }
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(alignment: .leading, spacing: 16) {
+                    Text(h("own")).font(.headline).foregroundStyle(PlannerTheme.amber)
+                    HStack(spacing: 8) {
+                        TextField(h("field"), text: $query)
+                            .textInputAutocapitalization(.never)
+                            .submitLabel(.search)
+                            .onSubmit { searchName() }
+                            .padding(11)
+                            .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+                        Button(TripPlanText.get("search", language)) { searchName() }
+                            .font(.subheadline.bold())
+                            .padding(.horizontal, 12).frame(minHeight: 44)
+                            .foregroundStyle(.black)
+                            .background(PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 10))
+                            .buttonStyle(.plain)
+                            .disabled(query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    }
+                    ScrollView(.horizontal, showsIndicators: false) {
+                        HStack(spacing: 8) {
+                            ForEach(anchors) { place in
+                                Button { searchNear(place) } label: {
+                                    Text(String(format: LocalExploreText.get("near", language), place.name(language)))
+                                        .font(.subheadline.bold()).lineLimit(1)
+                                        .padding(.horizontal, 12).padding(.vertical, 9)
+                                        .foregroundStyle(anchor?.id == place.id ? Color.black : Color.white)
+                                        .background(anchor?.id == place.id ? PlannerTheme.pink : PlannerTheme.raised, in: Capsule())
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    if loading {
+                        HStack(spacing: 10) { ProgressView(); Text(h("searching")).font(.subheadline) }
+                            .frame(maxWidth: .infinity).padding(.vertical, 20)
+                    } else if searched && results.isEmpty {
+                        Text(h("empty")).font(.subheadline).foregroundStyle(PlannerTheme.coral)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    ForEach(results) { hotel in hotelRow(hotel) }
+                    Text(h("note")).font(.footnote).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding()
+            }
+            .background(PlannerTheme.background.ignoresSafeArea())
+            .navigationTitle(h("pick"))
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button(PlannerInstructions.closeTitle(language)) { dismiss() }
+                }
+            }
+        }
+        .preferredColorScheme(.dark)
+        .environment(\.locale, language.locale)
+        .onAppear { if anchor == nil && !searched { searchNear(request.near) } }
+        .onDisappear { searchTask?.cancel() }
+        .sheet(item: $presentedMap) { map in
+            PlannerMapScreen(request: map, language: language)
+        }
+    }
+
+    private func hotelRow(_ hotel: TripPlace) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(hotel.nameJa).font(.headline).foregroundStyle(.white)
+                .fixedSize(horizontal: false, vertical: true)
+            if !hotel.areaJa.isEmpty {
+                Text(hotel.areaJa).font(.caption).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let anchor {
+                Text(distance(TripPlanEngine.distanceKm(hotel, anchor)))
+                    .font(.caption.bold()).foregroundStyle(PlannerTheme.amber)
+            }
+            HStack(spacing: 10) {
+                Button {
+                    onSelect(hotel)
+                    dismiss()
+                } label: {
+                    Label(h("choose"), systemImage: "checkmark.circle.fill")
+                        .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .foregroundStyle(.black)
+                        .background(PlannerTheme.amber, in: RoundedRectangle(cornerRadius: 10))
+                }
+                if let url = TripLinks.map(hotel, language) {
+                    Button {
+                        presentedMap = PlannerMapRequest(url: url, title: hotel.nameJa)
+                    } label: {
+                        Label(TripPlanText.get("map", language), systemImage: "map")
+                            .font(.subheadline.bold()).lineLimit(1).minimumScaleFactor(0.7)
+                            .frame(maxWidth: 110, minHeight: 44)
+                            .foregroundStyle(.white)
+                            .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 10))
+                    }
+                }
+            }
+            .buttonStyle(.plain)
+        }
+        .padding(13)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func distance(_ kilometres: Double) -> String {
+        kilometres < 1
+            ? String(format: LocalExploreText.get("meters", language), Int((kilometres * 100).rounded() * 10))
+            : String(format: LocalExploreText.get("km", language), kilometres)
+    }
+
+    private func searchNear(_ place: TripPlace) {
+        anchor = place
+        run { await TripHotelSearch.nearby(place) }
+    }
+
+    private func searchName() {
+        let text = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return }
+        anchor = nil
+        run { await TripHotelSearch.named(text) }
+    }
+
+    private func run(_ search: @escaping () async -> [TripPlace]) {
+        searchTask?.cancel()
+        results = []
+        loading = true
+        searchTask = Task { @MainActor in
+            let found = await search()
+            guard !Task.isCancelled else { return }
+            results = found
+            loading = false
+            searched = true
         }
     }
 }
