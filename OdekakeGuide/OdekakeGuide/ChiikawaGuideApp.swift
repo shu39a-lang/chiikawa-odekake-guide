@@ -983,7 +983,7 @@ struct JapanDayPlannerApp: App {
         FirebaseApp.configure()
     }
     var body: some Scene {
-        WindowGroup { PlannerView() }
+        WindowGroup { ShotRoot() }
     }
 }
 
@@ -1761,6 +1761,25 @@ private struct PlannerView: View {
                 }
             } else {
                 languageHome
+            }
+        }
+        .onAppear {
+            if let id = ProcessInfo.processInfo.environment["ROUTE"] {
+                let item = guide.routes.first { $0.id == id }!
+                openFreshGuide(); regionID = "kansai"; prefectureID = item.prefecture ?? "kyoto"; routeID = id
+                pickedRegion = true; pickedPrefecture = true; pickedCourse = true; showingGuide = true
+                Task { @MainActor in
+                    func wait(_ n: Double) async { try? await Task.sleep(nanoseconds: UInt64(n * 1_000_000_000)) }
+                    let tab = ProcessInfo.processInfo.environment["TAB"] ?? ""
+                    await wait(2); centerSelectedPlace("dinnerPicker"); await wait(1)
+                    hotelPickerOpen = true; centerSelectedPlace("hotelPicker"); await wait(2)
+                    if tab == "open" { return }
+                    let demo = (1...5).map { HotelSuggestion(id: "d|\($0)", name: "テストホテル\($0)", address: "京都府京都市右京区 \($0)", latitude: 35.01, longitude: 135.67 + Double($0) / 1000, phone: "+8175", website: "https://example.com", distance: Double($0) * 100, anchorLatitude: 35.0129, anchorLongitude: 135.6778) }
+                    hotelResults = demo; await wait(1); centerSelectedPlace("dinnerPicker"); await wait(1.5)
+                    chooseSuggestedHotel(demo[4]); centerSelectedPlace("hotelPicker"); await wait(2)
+                    if tab == "chosen" { return }
+                    showingOtherHotels = true; centerSelectedPlace("hotelPicker")
+                }
             }
         }
         .sheet(isPresented: $showingLanguageSelection) { languageSelectionSheet }
@@ -10056,6 +10075,26 @@ private struct MultiDayTripPlannerView: View {
             await placeNames.loadCatalog(language)
             await placeNames.load(customPlaces.flatMap { [$0.nameJa] + $0.areaJa.components(separatedBy: " ") }, language)
         }
+        .task {
+            if ProcessInfo.processInfo.environment["SHOT"] == "plan" {
+                try? await Task.sleep(nanoseconds: 14_000_000_000)
+                func hotel(_ n: String, _ a: String, _ x: Double, _ y: Double) -> TripPlace { TripPlace(id: "hotel-" + n, nameJa: n, nameEn: n, areaJa: a, areaEn: a, lat: x, lng: y, region: "kanto", hours: 0, wiki: "") }
+                var v: [String: TripPlace] = [:]
+                if ProcessInfo.processInfo.environment["HOTEL"] == "1" { v = ["first": hotel("テストホテル東京", "東京都港区", 35.66, 139.75), "kiyomizu": hotel("テストホテル京都", "京都市下京区", 34.99, 135.76)] }
+                hotelsJSON = String(data: try! JSONEncoder().encode(v), encoding: .utf8)!
+                makePlan(hotels: v)
+                for (n, d) in result!.days.enumerated() { print("DAY", n + 1, d.map { step -> String in
+                    switch step {
+                    case let .arrive(p): return "arrive " + p.nameJa
+                    case let .move(a, b, _): return a.nameJa + "→" + b.nameJa
+                    case let .checkIn(p): return "IN " + p.nameJa
+                    case let .visit(p, _): return "[" + p.nameJa + "]"
+                    case let .stay(p, h): return "STAY " + p.nameJa + "/" + (h?.nameJa ?? "-")
+                    case let .free(p): return "free " + p.nameJa
+                    case let .depart(p): return "depart " + p.nameJa
+                    } }.joined(separator: " | ")) }
+            }
+        }
         .onChange(of: arrivalID) { _ in result = nil }
         .onChange(of: departureID) { _ in result = nil }
         .onChange(of: sameAirport) { _ in result = nil }
@@ -11559,5 +11598,21 @@ private struct TripHotelPickerView: View {
             loading = false
             searched = true
         }
+    }
+}
+
+private struct ShotRoot: View {
+    let lang = GuideLanguage(rawValue: ProcessInfo.processInfo.environment["LANGX"] ?? "zh") ?? .zh
+    let mode = ProcessInfo.processInfo.environment["SHOT"] ?? "home"
+    var body: some View {
+        if mode == "map" {
+            PlannerMapScreen(request: PlannerMapRequest(url: TripLinks.map(TripCatalog.spots.first { $0.id == "tokyotower" }!, lang)!, title: "map"), language: lang)
+        } else if mode == "route" {
+            PlannerMapScreen(request: PlannerMapRequest(url: TripLinks.route(TripCatalog.spots.first { $0.id == "tokyotower" }!, TripCatalog.spots.first { $0.id == "sensoji" }!, .local, lang)!, title: "route"), language: lang)
+        } else if mode == "near" { NavigationStack { LocalExploreView(language: lang) }.preferredColorScheme(.dark) }
+        else if mode == "pick" {
+            TripHotelPickerView(request: TripHotelRequest(key: "first", near: TripCatalog.spots.first { $0.id == "tokyotower" }!), places: [TripCatalog.airport("nrt"), TripCatalog.spots.first { $0.id == "kiyomizu" }!], language: lang) { _ in }
+        } else if mode == "home" { PlannerView() }
+        else { NavigationStack { MultiDayTripPlannerView(language: lang) }.preferredColorScheme(.dark) }
     }
 }
