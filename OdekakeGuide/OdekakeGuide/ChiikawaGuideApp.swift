@@ -11127,7 +11127,7 @@ private enum TripHotelSearch {
     }
 }
 
-/// Phone, room rates and official site, as on the course hotel cards.
+/// Phone, room rates and map, as on the course hotel cards.
 private struct TripHotelContacts: View {
     let hotel: TripPlace
     let language: GuideLanguage
@@ -11136,22 +11136,30 @@ private struct TripHotelContacts: View {
         VisitorGuideCopy.get("travel." + key, language)
             ?? VisitorCopy.show(TravelExtras.ui[key]?[language.index] ?? key, language: language)
     }
-    // Rates change with the date and the number of guests, so the button opens
-    // the public price list for this hotel. An ordinary web page: no API, no fee.
+    // Rates change with the date and the number of guests, so the button opens the
+    // hotel's own site, translated for visitors as on the course cards. Without a
+    // known site it opens an ordinary web search for the hotel's rates.
     private var ratesURL: URL? {
-        var parts = URLComponents(string: "https://www.google.com/travel/search")
-        parts?.queryItems = [URLQueryItem(name: "q", value: hotel.nameJa + " " + hotel.areaJa),
-                             URLQueryItem(name: "hl", value: language.webLanguageCode),
-                             URLQueryItem(name: "curr", value: "JPY")]
-        return parts?.url
+        if let site = hotel.website, let url = URL(string: site) {
+            guard language != .ja else { return url }
+            var page = URLComponents(string: "https://translate.google.com/translate")
+            page?.queryItems = [URLQueryItem(name: "sl", value: "auto"),
+                                URLQueryItem(name: "tl", value: language.webLanguageCode),
+                                URLQueryItem(name: "hl", value: language.webLanguageCode),
+                                URLQueryItem(name: "u", value: site)]
+            return page?.url ?? url
+        }
+        var search = URLComponents(string: "https://www.google.com/search")
+        search?.queryItems = [URLQueryItem(name: "q", value: hotel.nameJa + " 宿泊料金 予約"),
+                              URLQueryItem(name: "hl", value: language.webLanguageCode)]
+        return search?.url
     }
     var body: some View {
         VStack(spacing: 8) {
             if let phone = hotel.phone, let url = PhoneLink.url(phone) {
                 link("\(text("call")) · \(PhoneLink.display(phone, language))", "phone.fill", url)
             }
-            if let url = ratesURL { link(text("rate"), "yensign.circle.fill", url) }
-            if let url = hotel.website.flatMap(URL.init(string:)) { link(text("contact"), "globe", url) }
+            if let url = ratesURL { link(text("rate"), "globe", url) }
             if let onMap {
                 Button(action: onMap) { label(text("hotelMap"), "mappin.and.ellipse") }.buttonStyle(.plain)
             }
@@ -11161,7 +11169,7 @@ private struct TripHotelContacts: View {
         Link(destination: url) { label(title, symbol) }
     }
     private func label(_ title: String, _ symbol: String) -> some View {
-        let accent = symbol.contains("yen") ? PlannerTheme.amber : PlannerTheme.linkAccent(symbol)
+        let accent = PlannerTheme.linkAccent(symbol)
         return HStack(spacing: 10) {
             Image(systemName: symbol).font(.headline)
                 .frame(width: 38, height: 38).background(accent.opacity(0.16), in: Circle())
