@@ -210,9 +210,6 @@ private enum UniversalPlaceResolver {
             .replacingOccurrences(of: "-", with: "")
             .replacingOccurrences(of: "'", with: "")
     }
-    private static func isJapanese(_ value: String) -> Bool {
-        value.range(of: "[\\p{Han}\\p{Hiragana}\\p{Katakana}]", options: .regularExpression) != nil
-    }
     // Apple writes places in the iPhone's own language, so a visitor's phone says
     // "Kyoto" where the course says 京都府.
     private static func prefectureMatches(_ prefecture: String, address: String, admin: String?) -> Bool {
@@ -337,7 +334,7 @@ private enum UniversalPlaceResolver {
                                        center: CLLocationCoordinate2D?) async -> MKMapItem? {
         var candidates: [Candidate] = []
         func admit(_ item: MKMapItem, label: String, address: String,
-                   iso: String? = nil, admin: String? = nil, topHit: Bool = false) {
+                   iso: String? = nil, admin: String? = nil) {
             let location = item.placemark.coordinate
             guard valid(location), iso == nil || iso == "JP" else { return }
             let nearby = center.map { metres(location, $0) }
@@ -366,11 +363,7 @@ private enum UniversalPlaceResolver {
             if prefecture != nil || center != nil {
                 guard isNear || inPrefecture else { return }
             }
-            var exactness = nameScore(label, sought: names)
-            // A Japanese name cannot be compared with its translation. Trust only
-            // Apple's first answer, and only inside the right area.
-            if exactness < 77, topHit, !isJapanese(label), names.first.map(isJapanese) == true,
-               inPrefecture || (nearby.map { $0 <= 30_000 } ?? false) { exactness = 78 }
+            let exactness = nameScore(label, sought: names)
             // Full street-address matches are allowed for hotels and hand-entered addresses.
             let addressMatch = ([text] + text.components(separatedBy: ",") + names).contains { candidate in
                 candidate.range(of: #"[0-9０-９]+[-－][0-9０-９]+"#,
@@ -408,10 +401,9 @@ private enum UniversalPlaceResolver {
                 try? await Task.sleep(nanoseconds: 3_000_000_000)
                 response = try? await MKLocalSearch(request: request).start()
             }
-            for (index, item) in (response?.mapItems ?? []).enumerated() {
+            for item in response?.mapItems ?? [] {
                 admit(item, label: item.name ?? "", address: item.placemark.title ?? "",
-                      iso: item.placemark.isoCountryCode, admin: item.placemark.administrativeArea,
-                      topHit: index == 0)
+                      iso: item.placemark.isoCountryCode, admin: item.placemark.administrativeArea)
             }
             if !candidates.isEmpty { break }
         }
@@ -2260,7 +2252,7 @@ private struct PlannerView: View {
         case "Kokusai Dori Naha":
             return CLLocationCoordinate2D(latitude: 26.214756, longitude: 127.683636)
         default:
-            return nil
+            return CourseSpots.coordinate(venue.name)
         }
     }
     private func pinnedVenueCoordinate(named name: String) -> CLLocationCoordinate2D? {
@@ -3614,7 +3606,7 @@ private struct PlannerView: View {
             }
             guard separation >= 5 else {
                 routeLegTimes[key] = [:]
-                routeLegDiagnostics[key] = "出発地と目的地が同一地点として取得されました。別々の施設入口を確認してください。"
+                routeLegDiagnostics[key] = "同じ敷地の中、またはすぐ隣です。歩いて移動できます。"
                 return
             }
             routeLegShortWalk.remove(key)
@@ -5542,7 +5534,7 @@ private enum GuideTranslations {
             ["กิองเท็มปุระเอ็นโด", "เท็มปุระใกล้เจดีย์ยาซากะ ตรวจสอบการจองมื้อกลางวันและเผื่อเวลารับประทาน"]
         ],
         "Gion Izuju": [
-            ["祇園いづう", "八坂神社近くの京寿司。一般的な握り寿司とは異なるためメニューを確認しましょう。"],
+            ["祇園いづ重", "八坂神社近くの京寿司。一般的な握り寿司とは異なるためメニューを確認しましょう。"],
             ["기온 이즈주", "야사카 신사 옆의 교토식 초밥집입니다. 일반 니기리와 달라 메뉴를 확인하세요."],
             ["祇园伊豆重", "八坂神社旁的京都风味寿司。与常见握寿司不同，请先查看菜单。"],
             ["กิองอิซูจู", "ซูชิแบบเกียวโตข้างศาลเจ้ายาซากะ ต่างจากนิกิริทั่วไป ควรดูเมนูก่อนเลือก"]
@@ -11299,8 +11291,9 @@ private final class AccessStore: ObservableObject {
                 return
             }
         }
-        if await paidBefore() { plan = .unlocked; return }
+        // Show the screen first: the App Store check below can take long offline.
         plan = started == nil ? .notStarted : .expired
+        if await paidBefore() { plan = .unlocked }
     }
 
     /// Someone who already had the app before it became a free download keeps it.
@@ -11313,6 +11306,9 @@ private final class AccessStore: ObservableObject {
         UserDefaults.standard.set(true, forKey: "japanDay.paidBefore")
         return true
     }
+
+    /// Never leave the visitor on an endless spinner.
+    func stopWaiting() { if plan == .checking { plan = .notStarted } }
 
     func loadProducts() async {
         guard products.count < 2 else { return }
@@ -11381,7 +11377,12 @@ private struct AccessGate: View {
             case .trial, .unlocked: PlannerView()
             }
         }
-        .task { await access.refresh(); await access.loadProducts() }
+        .task { await access.refresh() }
+        .task { await access.loadProducts() }
+        .task {
+            try? await Task.sleep(nanoseconds: 5_000_000_000)
+            access.stopWaiting()
+        }
         .onChange(of: phase) { value in
             guard value == .active else { return }
             Task { await access.refresh() }
@@ -11430,8 +11431,10 @@ private struct AccessView: View {
                 PlannerTravelBanner().frame(height: 170).clipShape(RoundedRectangle(cornerRadius: 20))
                 Text(heading).font(.title.bold()).foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
-                Text(priced("terms")).font(.body).foregroundStyle(.white.opacity(0.85))
-                    .fixedSize(horizontal: false, vertical: true)
+                if access.plan != .expired {
+                    Text(priced("terms")).font(.body).foregroundStyle(.white.opacity(0.85))
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 if access.plan == .notStarted {
                     action(t("start"), PlannerTheme.amber) { await access.purchase(AccessStore.trialID) }
                     action(priced("buy"), PlannerTheme.raised, light: true) { await access.purchase(AccessStore.unlockID) }
@@ -11486,5 +11489,21 @@ private struct AccessStatusBar: View {
             }.buttonStyle(.plain)
             .sheet(isPresented: $open) { AccessView(closable: true) }
         }
+    }
+}
+
+// Positions of the course sights, kept in the app so that no search is needed.
+// Sources: Wikidata / Japanese Wikipedia, the shops' own pages, and the address
+// search of the Geospatial Information Authority of Japan (checked 2026-12-27).
+private enum CourseSpots {
+    private static let points: [String: [Double]] = {
+        let json = #"""
+{"A-FACTORY Aomori":[40.830306,140.735111],"Aizuwakamatsu Station":[37.508106,139.930239],"Akita Citizen Market":[39.714917,140.125833],"Akita Museum of Art":[39.717428,140.1215],"Akita Station":[39.716842,140.129747],"Ameyoko Shopping Street":[35.710059,139.774543],"Aoba Symbol Road Shizuoka":[34.972294,138.382385],"Aomori ASPAM":[40.829722,140.741111],"Aomori Station":[40.829408,140.734692],"Aoshima Beach Miyazaki":[31.801144,131.46788],"Aoshima Botanical Garden":[31.8025,131.47],"Aoshima Shrine":[31.804667,131.474861],"Aoshima Station Miyazaki":[31.7998,131.467122],"Arakurayama Sengen Park":[35.501194,138.801389],"Arashiyama Bamboo Grove":[35.0171,135.6717],"Asakusa Culture Tourist Information Center":[35.710694,139.7965],"Asakusa Imahan":[35.713972,139.792111],"Atomic Bomb Dome":[34.395556,132.453611],"Atomic Bomb Hypocenter Park Nagasaki":[32.7737,129.8633],"Atsuta Jingu Shrine":[35.126509,136.908698],"Atsuta Jingu Treasure Hall":[35.124917,136.909453],"Awa Odori Kaikan":[34.070278,134.545],"Bandai Bridge Niigata":[37.919444,139.053056],"Beppu Park":[33.281694,131.491194],"Beppu Station":[33.279542,131.500264],"Beppu Tower":[33.282109,131.505811],"Bizan Ropeway":[34.070139,134.545083],"Botchan Karakuri Clock":[33.850417,132.785],"Bunshokan Yamagata":[38.256889,140.341222],"Chibo Dotonbori":[34.668808,135.50386],"Chokokan Saga":[33.251369,130.301422],"Chuguji Temple Nara":[34.614967,135.739575],"Dazaifu Station":[33.519036,130.531408],"Dazaifu Tenmangu Approach":[33.5197,130.533],"Dazaifu Tenmangu Shrine":[33.521433,130.535002],"Dogo Onsen Honkan":[33.851972,132.786222],"Dotonbori":[34.668611,135.501389],"Ebisu Bridge":[34.669056,135.501361],"Ebisubashi-suji":[34.666054,135.501587],"Fujimura Memorial Hall Kofu":[35.667778,138.57],"Fukui Castle Ruins":[36.065194,136.221667],"Fukui City History Museum":[36.068317,136.222897],"Fukui Station":[36.062127,136.223323],"Fukuoka Art Museum":[33.58383,130.37951],"Fukuoka Castle Ruins":[33.584381,130.383103],"Fukushuen Garden Naha":[26.21797,127.675943],"Fushimi Inari Station":[34.968757,135.769333],"Fushimi Inari Taisha":[34.967202,135.773386],"Gangoji Temple":[34.678056,135.831111],"Genkishin":[34.682636,135.828429],"Genkyuen Garden Hikone":[35.278611,136.253333],"Gion Izuju":[35.00398,135.77701],"Gion Tempura Endo":[34.999641,135.775101],"Gion lanes":[35.00349,135.77505],"Hachimanzaka Slope":[41.76325,140.710528],"Harimaya Bridge Kochi":[33.559944,133.542639],"Higashi Chaya District":[36.572453,136.667164],"Hikone Castle":[35.276389,136.251667],"Hikone Station":[35.272531,136.263428],"Hirome Market Kochi":[33.560556,133.535833],"Hiroshima Castle grounds":[34.40275,132.459028],"Hiroshima Hondori":[34.393611,132.456944],"Hiroshima Peace Memorial Museum":[34.391472,132.453056],"Hiroshima Prefectural Art Museum":[34.399908,132.466275],"Hisaya Odori Park":[35.168708,136.908383],"Hokiji Temple Nara":[34.622778,135.746111],"Honcho Street (Fujimichi)":[35.492313,138.802246],"Horyuji Station":[34.601625,135.739206],"Horyuji Temple":[34.614444,135.734167],"Hozenji Yokocho":[34.667858,135.502628],"ICHIRAN Dotonbori South":[34.668435,135.503224],"ICHIRAN Kyoto Kawaramachi":[35.005697,135.768083],"IPPUDO Hiroshima Fukuromachi":[34.392208,132.459793],"IPPUDO Ueno-hirokoji":[35.705997,139.7724],"Inshotei":[35.713972,139.770895],"Ise Jingu Geku":[34.487236,136.702925],"Iseshi Station":[34.4918,136.7098],"Isuien Garden":[34.685791,135.837742],"Iwate Bank Red Brick Building":[39.700611,141.155167],"Jozenji-dori Avenue":[38.265972,140.867833],"Kagoshima Chuo Station":[31.583667,130.541722],"Kagoshima City Aquarium":[31.595972,130.564444],"Kairakuen Garden":[36.37306,140.456214],"Kajo Park Yamagata":[38.255417,140.328056],"Kakinohazushi Tanaka":[34.684021,135.82899],"Kamaiki Honten":[34.68298,135.828832],"Kamo River promenade":[35.004,135.7713],"Kanazawa Castle Park":[36.564317,136.659228],"Kanemori Red Brick Warehouses":[41.76614,140.71757],"Kansui Park Toyama":[36.709444,137.213333],"Kashiya Yokocho":[35.924611,139.481056],"Kawagoe Hikawa Shrine":[35.927586,139.488532],"Kennin-ji Temple":[35.000989,135.773664],"Kenrokuen Garden":[36.561944,136.6625],"Kinjo Stone Paved Road Shuri":[26.215815,127.713722],"Kobe Harborland":[34.679056,135.181806],"Kobe Port Tower":[34.6825,135.186667],"Kochi Castle":[33.561111,133.531389],"Kochi Station":[33.56693,133.543527],"Kodai-ji Temple":[35.000761,135.781114],"Kodokan Mito":[36.375278,140.476944],"Kofu Station":[35.667167,138.569],"Kohfukuji Temple":[34.683207,135.831302],"Kumamoto Castle":[32.806064,130.705972],"Kusatsu Onsen Bus Terminal":[36.620833,138.596444],"Kyushu National Museum":[33.518356,130.538297],"Lafcadio Hearn Memorial Museum Matsue":[35.479144,133.049195],"Lake Senba":[36.37,140.459722],"Maizuru Castle Park Kofu":[35.665289,138.571339],"Makishi Public Market Naha":[26.214528,127.688278],"Matsue Castle":[35.474978,133.050556],"Matsuyama Castle":[33.845539,132.765722],"Meijo Park":[35.186,136.9],"Meriken Park Kobe":[34.681667,135.188333],"Minoh waterfall trail entrance":[34.835042,135.468361],"Mito Station":[36.370903,140.475933],"Miya no Watashi Park Nagoya":[35.120243,136.906799],"Miyagawa Morning Market":[36.1447,137.25789],"Momijidani Garden Wakayama":[34.228722,135.17075],"Morioka Castle Ruins Park":[39.699947,141.150111],"Morioka History and Culture Museum":[39.701046,141.153412],"Motonosumi torii path":[34.419889,131.062778],"Nagano Prefectural Art Museum":[36.661575,138.191018],"Nagano Station":[36.643114,138.188058],"Nagasaki Atomic Bomb Museum":[32.772653,129.864514],"Nagata-ya":[34.394268,132.454544],"Nagoya Castle":[35.185556,136.898611],"Nakamise Shopping Street":[35.712046,139.796496],"Nakanoshima Park Osaka":[34.693056,135.506431],"Namba Parks":[34.66147,135.5018],"Namba Yasaka Shrine":[34.661222,135.496694],"Nankinmachi Kobe":[34.688056,135.188056],"Nanokamachi Street Aizu":[37.501167,139.919],"Nara National Museum":[34.6837,135.8364],"Nara Park":[34.685453,135.843411],"Naramachi":[34.67584,135.82998],"Narita Station":[35.777849,140.314084],"Naritasan Omotesando":[35.783688,140.316452],"Naritasan Park":[35.78608,140.31831],"Naritasan Shinshoji Temple":[35.78608,140.31831],"National Museum of Nature and Science":[35.716319,139.776544],"National Museum of Western Art":[35.715357,139.77585],"National Peace Memorial Hall":[34.39333,132.45349],"Nebuta Museum WA RASSE":[40.829556,140.735944],"Netsunoyu Kusatsu":[36.622643,138.596085],"Niigata Station":[37.912028,139.061889],"Nikko Futarasan Shrine":[36.758949,139.596425],"Nikko Toshogu Shrine":[36.759167,139.598611],"Nio Hachiman Shrine":[34.191933,133.659515],"Nonomiya Shrine Kyoto":[35.017778,135.674167],"Oasis 21 Nagoya":[35.170833,136.909444],"Ohori Park Fukuoka":[33.585861,130.37625],"Okage Yokocho Ise":[34.462428,136.722831],"Okayama Castle":[34.665278,133.936111],"Okayama Korakuen Garden":[34.667664,133.935056],"Okayama Prefectural Museum of Art":[34.667778,133.93],"Okayama Station":[34.666369,133.918589],"Old Public Hall of Hakodate Ward":[41.765028,140.708889],"Olive Park Greek windmill":[34.473583,134.272889],"Olive Park olive groves":[34.473583,134.272889],"Omicho Market Kanazawa":[36.571111,136.656389],"Osaka Castle":[34.687222,135.525833],"Osaka Castle Park":[34.687378,135.525844],"Osaka Museum of History":[34.682722,135.520806],"Osanbashi Pier Yokohama":[35.4517,139.648],"Oyakuen Garden Aizu":[37.491389,139.943389],"Peace Memorial Park":[34.392728,132.452374],"Peace Park Nagasaki":[32.77558,129.86312],"Pier Bandai":[37.923139,139.061333],"Postal Museum Japan":[35.71,139.8125],"Ramen Yoroiya":[35.712757,139.796768],"Rinnoji Temple Nikko":[36.754161,139.602708],"Ritsurin Garden Takamatsu":[34.329583,134.043889],"Ropeway Street Matsuyama":[33.843224,132.770279],"Ryugu sea-spray viewpoint":[34.419889,131.062778],"Saga Castle History Museum":[33.245744,130.302153],"Saga Prefectural Museum":[33.245,130.300556],"Saga Station":[33.264128,130.297411],"Sainokawara Park Kusatsu":[36.623165,138.589203],"Sakura no Baba Josaien":[32.809389,130.699583],"Sakurayama Shrine Morioka":[39.701637,141.152283],"Sakyu Center View Hill Tottori":[35.544331,134.241669],"Sanjusangendo Temple Kyoto":[34.987885,135.771713],"Sannenzaka and Ninenzaka":[34.996472,135.780931],"Sapporo Clock Tower":[43.062602,141.353681],"Sapporo TV Tower":[43.061111,141.356389],"Sarusawa Pond":[34.681389,135.830833],"Sarutahiko Shrine Ise":[34.466944,136.720139],"Sendai Castle Ruins":[38.252478,140.856156],"Sendai Station":[38.260278,140.881944],"Sennichimae Doguyasuji":[34.66375,135.503403],"Senshu Park":[39.72196,140.12411],"Shimane Art Museum":[35.459465,133.052495],"Shimotori Arcade Kumamoto":[32.800667,130.708222],"Shinkyo Bridge Nikko":[36.75336,139.60399],"Shinmachigawa Waterfront Park Tokushima":[34.069719,134.550403],"Shinobazu Pond":[35.711389,139.77],"Shinsaibashi-suji":[34.672306,135.501361],"Shiomi Nawate Street Matsue":[35.478303,133.050678],"Shirogane Park entrance":[38.569722,140.531111],"Shirotori Garden Nagoya":[35.125878,136.900898],"Shiroyama Observatory Kagoshima":[31.5962,130.55],"Shitennoji Temple Osaka":[34.6539,135.51645],"Shizuoka City Museum of History":[34.976667,138.384722],"Shizuoka Station":[34.971667,138.388889],"Shodoshima Olive Park":[34.473583,134.272889],"Shukkeien Garden":[34.400278,132.4675],"Shuri Castle Park":[26.217031,127.719475],"Shuri Station Naha":[26.219221,127.725506],"Suizenji Jojuen Garden":[32.7911,130.735],"Sumida Aquarium":[35.709889,139.809861],"Sumida Park":[35.715139,139.802861],"Sumpu Castle Park":[34.978889,138.383333],"Sunport Takamatsu":[34.3529,134.046],"Sushitei Hondori":[34.393494,132.457657],"Sushizanmai Asakusa Kaminarimon":[35.711124,139.795547],"Sushizanmai Ebisubashi":[34.668438,135.501343],"Sushizanmai Ueno":[35.709156,139.773132],"Takamatsu Marugamemachi Shopping Street":[34.343611,134.05],"Takayama Jinya":[36.1397,137.258],"Takayama Old Town":[36.140175,137.259461],"Takayama Station":[36.1412,137.251],"Takeda Shrine Kofu":[35.686667,138.5775],"Takegawara Onsen Beppu":[33.27745,131.505983],"Tamamo Park Takamatsu":[34.3504,134.052],"Tamaudun Shuri":[26.218333,127.714722],"Tanukikoji Shopping Street":[43.058333,141.35463],"Tenjin Fukuoka":[33.591361,130.398917],"Tenmonkan Kagoshima":[31.59072,130.55514],"Tennoji Park Osaka":[34.65,135.51],"Tennoji Station":[34.647361,135.513889],"Tenryuji Temple Kyoto":[35.01599,135.67379],"The Sand Museum Tottori":[35.539722,134.238056],"Todai-ji Temple":[34.689167,135.839722],"Tofukuji Temple Kyoto":[34.975707,135.773676],"Togetsukyo Bridge Kyoto":[35.012806,135.677722],"Toki Messe Niigata":[37.9262,139.06],"Toki no Kane Kawagoe":[35.923489,139.483314],"Tokushima Station":[34.0744,134.551],"Tokyo Metropolitan Art Museum":[35.7172,139.773],"Tokyo Mizumachi":[35.711093,139.803601],"Tokyo Skytree":[35.710056,139.810722],"Tokyo Solamachi":[35.710333,139.812222],"Tottori Sand Dunes":[35.54,134.2275],"Tottori Sand Dunes Visitor Center":[35.542038,134.234375],"Toyama Castle Park":[36.6933,137.211],"Toyama Glass Art Museum":[36.688583,137.21475],"Toyama Station":[36.7012,137.213],"Tsuboya Pottery Street Naha":[26.21303,127.69162],"Tsuruga Castle Aizu":[37.487778,139.929722],"Tsutenkaku Tower Osaka":[34.652222,135.506111],"Ueno Park":[35.712222,139.771111],"Ueno Toshogu Shrine":[35.715361,139.770583],"Urakami Cathedral Nagasaki":[32.776194,129.868389],"Wakayama Castle":[34.2276,135.172],"Wakayama Museum of Modern Art":[34.225,135.171417],"Wakayamashi Station":[34.2364,135.167],"Yamagata Museum of Art":[38.255891,140.332402],"Yamagata Station":[38.248708,140.327456],"Yamaguchi Prefectural Museum of Art":[34.1795,131.474],"Yamaguchi Station":[34.172639,131.480694],"Yamaguchi Xavier Memorial Church":[34.178927,131.472862],"Yamashita Park":[35.445778,139.64975],"Yasaka Pagoda streets":[34.9986,135.7793],"Yasaka-jinja Shrine":[35.003645,135.778529],"Yokohama Chinatown":[35.4428,139.646],"Yokohama Red Brick Warehouse":[35.4522,139.643],"Yokokan Garden Fukui":[36.0685,136.224417],"Yubatake Kusatsu":[36.622806,138.596639],"Yuda Onsen Yamaguchi":[34.164306,131.4555],"Yume Kyobashi Castle Road":[35.270309,136.252518],"Zenkoji Approach":[36.656933,138.187943],"Zenkoji Temple Nagano":[36.661667,138.187778],"Zuihoden Sendai":[38.250542,140.866701]}
+"""#
+        return (try? JSONDecoder().decode([String: [Double]].self, from: Data(json.utf8))) ?? [:]
+    }()
+    static func coordinate(_ name: String) -> CLLocationCoordinate2D? {
+        guard let point = points[name], point.count == 2 else { return nil }
+        return CLLocationCoordinate2D(latitude: point[0], longitude: point[1])
     }
 }
