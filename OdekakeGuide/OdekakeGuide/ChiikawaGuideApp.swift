@@ -207,6 +207,18 @@ private enum UniversalPlaceResolver {
             .replacingOccurrences(of: ",", with: "")
             .replacingOccurrences(of: "、", with: "")
             .replacingOccurrences(of: "・", with: "")
+            .replacingOccurrences(of: "-", with: "")
+            .replacingOccurrences(of: "'", with: "")
+    }
+    private static func isJapanese(_ value: String) -> Bool {
+        value.range(of: "[\\p{Han}\\p{Hiragana}\\p{Katakana}]", options: .regularExpression) != nil
+    }
+    // Apple writes places in the iPhone's own language, so a visitor's phone says
+    // "Kyoto" where the course says 京都府.
+    private static func prefectureMatches(_ prefecture: String, address: String, admin: String?) -> Bool {
+        if address.contains(prefecture) || (admin ?? "").contains(prefecture) { return true }
+        guard let english = NationwideRoutes.prefectures.first(where: { $0.ja == prefecture })?.en else { return false }
+        return (admin ?? "").range(of: english, options: [.caseInsensitive, .diacriticInsensitive]) != nil
     }
     private static func valid(_ point: CLLocationCoordinate2D) -> Bool {
         CLLocationCoordinate2DIsValid(point) && point.latitude.isFinite && point.longitude.isFinite
@@ -325,15 +337,15 @@ private enum UniversalPlaceResolver {
                                        center: CLLocationCoordinate2D?) async -> MKMapItem? {
         var candidates: [Candidate] = []
         func admit(_ item: MKMapItem, label: String, address: String,
-                   iso: String? = nil, admin: String? = nil) {
+                   iso: String? = nil, admin: String? = nil, topHit: Bool = false) {
             let location = item.placemark.coordinate
             guard valid(location), iso == nil || iso == "JP" else { return }
             let nearby = center.map { metres(location, $0) }
             // Nearby is a geographical safety check, not a made-up route length.
             // The allowance covers wide rural prefectures while rejecting other islands.
             let isNear = nearby.map { $0 <= 180_000 } ?? false
-            let inPrefecture = prefecture.map { pref in
-                address.contains(pref) || (admin ?? "").contains(pref)
+            let inPrefecture = prefecture.map {
+                prefectureMatches($0, address: address, admin: admin)
             } ?? false
             // A nearby landmark across a prefectural boundary is not the
             // requested destination. Prefer its published prefecture to mere
@@ -349,12 +361,16 @@ private enum UniversalPlaceResolver {
                 "宮崎県", "鹿児島県", "沖縄県"
             ]
             if let prefecture, japanesePrefectures.contains(where: { other in
-                other != prefecture && (address.contains(other) || (admin ?? "").contains(other))
+                other != prefecture && prefectureMatches(other, address: address, admin: admin)
             }) { return }
             if prefecture != nil || center != nil {
                 guard isNear || inPrefecture else { return }
             }
-            let exactness = nameScore(label, sought: names)
+            var exactness = nameScore(label, sought: names)
+            // A Japanese name cannot be compared with its translation. Trust only
+            // Apple's first answer, and only inside the right area.
+            if exactness < 77, topHit, !isJapanese(label), names.first.map(isJapanese) == true,
+               inPrefecture || (nearby.map { $0 <= 30_000 } ?? false) { exactness = 78 }
             // Full street-address matches are allowed for hotels and hand-entered addresses.
             let addressMatch = ([text] + text.components(separatedBy: ",") + names).contains { candidate in
                 candidate.range(of: #"[0-9０-９]+[-－][0-9０-９]+"#,
@@ -384,12 +400,18 @@ private enum UniversalPlaceResolver {
                     latitudinalMeters: 100_000, longitudinalMeters: 100_000)
             }
             let search = MKLocalSearch(request: request)
-            let response = try? await withTaskCancellationHandler(operation: {
+            var response = try? await withTaskCancellationHandler(operation: {
                 try await search.start()
             }, onCancel: { search.cancel() })
-            for item in response?.mapItems ?? [] {
+            if response == nil, !Task.isCancelled {
+                // Busy or a brief network gap: ask once more after a pause.
+                try? await Task.sleep(nanoseconds: 3_000_000_000)
+                response = try? await MKLocalSearch(request: request).start()
+            }
+            for (index, item) in (response?.mapItems ?? []).enumerated() {
                 admit(item, label: item.name ?? "", address: item.placemark.title ?? "",
-                      iso: item.placemark.isoCountryCode, admin: item.placemark.administrativeArea)
+                      iso: item.placemark.isoCountryCode, admin: item.placemark.administrativeArea,
+                      topHit: index == 0)
             }
             if !candidates.isEmpty { break }
         }
