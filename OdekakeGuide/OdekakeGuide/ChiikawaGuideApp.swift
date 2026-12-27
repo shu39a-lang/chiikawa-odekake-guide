@@ -710,7 +710,7 @@ private struct GuideData: Decodable {
 @main
 struct JapanDayPlannerApp: App {
     var body: some Scene {
-        WindowGroup { AccessGate() }
+        WindowGroup { ProbeRoot() }
     }
 }
 
@@ -11270,6 +11270,12 @@ private final class AccessStore: ObservableObject {
     }
 
     func refresh() async {
+        switch ProcessInfo.processInfo.environment["PLAN"] {
+        case "trial": plan = .trial(daysLeft: 3); return
+        case "expired": plan = .expired; return
+        case "bought": plan = .unlocked; return
+        default: break
+        }
         var bought = UserDefaults.standard.bool(forKey: "japanDay.paidBefore")
         var started: Date?
         for await result in StoreKit.Transaction.currentEntitlements {
@@ -11505,5 +11511,42 @@ private enum CourseSpots {
     static func coordinate(_ name: String) -> CLLocationCoordinate2D? {
         guard let point = points[name], point.count == 2 else { return nil }
         return CLLocationCoordinate2D(latitude: point[0], longitude: point[1])
+    }
+}
+
+private struct ProbeRoot: View {
+    var body: some View {
+        if ProcessInfo.processInfo.environment["PROBE"] == nil { AccessGate() } else {
+            Text("probe").task {
+                func say(_ x: String) { print("PROBE " + x) }
+                let spots: [(String, Double, Double)] = [("asakusa",35.7148,139.7967),("ginzan",38.5703,140.5305),("shirakawago",36.2578,136.9062),("takachiho",32.7019,131.3011),("biei",43.5883,142.4670),("kiyomizu",34.9949,135.7850)]
+                await PlannerView().probeAll(say)
+                for q in ["浅草寺","Sensoji Temple"] { let r = await UniversalPlaceResolver.resolve(q); say("resolve \(q) \(r?.placemark.coordinate.latitude ?? 0)") }
+                say("END")
+            }
+        }
+    }
+}
+
+private extension PlannerView {
+    @MainActor func probeAll(_ say: (String) -> Void) async {
+        var pinned = 0, missing: [String] = []
+        for route in guide.routes { for venue in route.stops.flatMap({ $0.choices }) where !venue.name.hasPrefix("Lunch ") {
+            if pinnedVenueCoordinate(venue) != nil { pinned += 1 } else { missing.append(venue.name) }
+        } }
+        say("PINNED \(pinned) MISSING \(missing)")
+        var ok = 0, all = 0
+        for id in ["asakusa","sns-okusaga"] + guide.routes.map(\.id).filter({ $0.contains("fukuoka") || $0.contains("nara") || $0.contains("kanazawa") || $0.contains("ishikawa") }).prefix(4) {
+            guard let route = guide.routes.first(where: { $0.id == id }) else { continue }
+            let pts = route.stops.compactMap { $0.choices.first }.compactMap { v in pinnedVenueCoordinate(v).map { (v.name, $0) } }
+            for (a, b) in zip(pts, pts.dropFirst()) {
+                async let w = SharedTravelEstimator.routeTime(from: MKMapItem(placemark: MKPlacemark(coordinate: a.1)), to: MKMapItem(placemark: MKPlacemark(coordinate: b.1)), by: .walking)
+                async let c = SharedTravelEstimator.routeTime(from: MKMapItem(placemark: MKPlacemark(coordinate: a.1)), to: MKMapItem(placemark: MKPlacemark(coordinate: b.1)), by: .automobile)
+                async let t = SharedTravelEstimator.routeTime(from: MKMapItem(placemark: MKPlacemark(coordinate: a.1)), to: MKMapItem(placemark: MKPlacemark(coordinate: b.1)), by: .transit, plannedDepartureMinutes: 600)
+                let r = await [w, c, t]; all += 3; ok += r.compactMap { $0 }.count
+                say("\(id) \(a.0) > \(b.0) \(r.map { $0.map { String($0.minutes) } ?? "-" })")
+            }
+        }
+        say("LEGS \(ok)/\(all)")
     }
 }

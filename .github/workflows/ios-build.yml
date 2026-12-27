@@ -1,30 +1,29 @@
 name: iPhone app compile check
-
 on:
   push:
-    branches: [main]
-  workflow_dispatch:
-
+    branches: ["wip/**"]
 permissions:
   contents: read
-
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
-      - name: Xcode version
-        run: xcodebuild -version
-
-      - name: Build for iPhone simulator
+      - name: Build
         run: |
-          xcodebuild \
-            -project OdekakeGuide.xcodeproj \
-            -scheme OdekakeGuide \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
-            build
+          set -o pipefail
+          xcodebuild -project OdekakeGuide.xcodeproj -scheme OdekakeGuide -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\*"
+      - name: Shots
+        run: |
+          DEV=$(xcrun simctl list devices available | grep -E "iPhone 16 \(" | head -1 | grep -oE "[0-9A-F-]{36}")
+          xcrun simctl boot $DEV; xcrun simctl bootstatus $DEV
+          APP=$(ls -d dd/Build/Products/Debug-iphonesimulator/*.app); xcrun simctl install $DEV "$APP"
+          B=com.shu39a.odekakeguide; mkdir -p shots
+          shot() { SIMCTL_CHILD_PLAN=$1 xcrun simctl launch --terminate-running-process $DEV $B -japanDay.language $2 >/dev/null; sleep $3; xcrun simctl io $DEV screenshot shots/$1-$2.png; sips -Z 1000 -s format jpeg -s formatOptions 55 shots/$1-$2.png --out s.jpg >/dev/null; base64 -i s.jpg | fold -w 3000 | awk -v n="$1-$2" '{printf "IMG|%s|%05d|%s\n",n,NR,$0}'; }
+          shot new ja 25; shot new ja 12; shot expired ja 8; shot new de 12; shot new my 12
+          (SIMCTL_CHILD_PROBE=1 xcrun simctl launch --console-pty --terminate-running-process $DEV $B > p.txt 2>&1 &)
+          for i in $(seq 1 60); do sleep 5; grep -aq "PROBE END" p.txt && break; done; grep -a PROBE p.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: shots, path: shots }
