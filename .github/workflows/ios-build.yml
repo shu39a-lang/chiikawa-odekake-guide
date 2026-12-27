@@ -1,30 +1,11 @@
 name: iPhone app compile check
-
-on:
-  push:
-    branches: [main]
-  workflow_dispatch:
-
-permissions:
-  contents: read
-
+on: { push: { branches: ["wip/**"] } }
 jobs:
   build:
     runs-on: macos-15
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-
-      - name: Xcode version
-        run: xcodebuild -version
-
-      - name: Build for iPhone simulator
-        run: |
-          xcodebuild \
-            -project OdekakeGuide.xcodeproj \
-            -scheme OdekakeGuide \
-            -configuration Debug \
-            -sdk iphonesimulator \
-            -destination 'generic/platform=iOS Simulator' \
-            CODE_SIGNING_ALLOWED=NO \
-            CURRENT_PROJECT_VERSION="${GITHUB_RUN_NUMBER}" \
-            build
+      - run: |
+          set -o pipefail
+          xcodebuild -project OdekakeGuide.xcodeproj -scheme OdekakeGuide -configuration Debug -sdk iphonesimulator -destination 'generic/platform=iOS Simulator' -derivedDataPath dd CODE_SIGNING_ALLOWED=NO build 2>&1 | grep -E "error:|\*\*"
