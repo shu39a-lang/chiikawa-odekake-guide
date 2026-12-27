@@ -713,6 +713,7 @@ private struct GuideData: Decodable {
 
 @main
 struct JapanDayPlannerApp: App {
+    init() { MapLanguage.apply() }
     var body: some Scene {
         WindowGroup { AccessGate() }
     }
@@ -1997,10 +1998,10 @@ private struct PlannerView: View {
                 VStack(alignment: .leading, spacing: 10) {
                     Label(hotelTravelText("selectedHotel"), systemImage: "checkmark.circle.fill")
                         .font(.caption.bold()).foregroundStyle(PlannerTheme.amber)
-                    Text(hotelName).font(.headline)
+                    Text(MapLanguage.show(hotelName, language)).font(.headline)
                         .id("focusedHotel")
                     if hotelChoice == "suggested", let hotel = selectedSuggestedHotel {
-                        Text(hotel.address).font(.subheadline).foregroundStyle(.secondary)
+                        Text(MapLanguage.show(hotel.address, language)).font(.subheadline).foregroundStyle(.secondary)
                         if let phone = hotel.phone, let url = PhoneLink.url(phone) {
                             journeyLink("\(extra("call")) · \(PhoneLink.display(phone, language))", url: url, systemImage: "phone")
                         }
@@ -2074,8 +2075,8 @@ private struct PlannerView: View {
             ForEach(hotelResults) { hotel in
                 let isSelected = hotelChoice == "suggested" && selectedSuggestedHotel?.id == hotel.id
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(hotel.name).font(.headline)
-                    Text(hotel.address).font(.subheadline).foregroundStyle(.secondary)
+                    Text(MapLanguage.show(hotel.name, language)).font(.headline)
+                    Text(MapLanguage.show(hotel.address, language)).font(.subheadline).foregroundStyle(.secondary)
                     if hotel.distance < 0 {
                         Text(hotelTravelText("registeredStay")).font(.caption).foregroundStyle(.secondary)
                     }
@@ -2098,12 +2099,12 @@ private struct PlannerView: View {
             }
             if hotelChoice == "suggested", let hotel = selectedSuggestedHotel, !selectedSearchedHotelVisible {
                 Text(hotelTravelText("selectedHotel")).font(.caption).foregroundStyle(journeyGold)
-                visibleChoice(hotel.name, selected: true) {
+                visibleChoice(MapLanguage.show(hotel.name, language), selected: true) {
                     saveHotelValue("suggested")
                     centerSelectedPlace("hotelPicker")
                 }
                 hotelTravelSummary
-                Text(hotel.address).font(.subheadline).foregroundStyle(.secondary)
+                Text(MapLanguage.show(hotel.address, language)).font(.subheadline).foregroundStyle(.secondary)
                 if let url = hotel.website.flatMap(URL.init(string:)) { translatedGuideLink(extra("rate"), url: url) }
                 if let url = hotelInfoURL(hotel) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
                 if let phone = hotel.phone, let url = PhoneLink.url(phone) {
@@ -2111,6 +2112,7 @@ private struct PlannerView: View {
                 }
             }
             }
+            MapLanguageNote(language: language)
             Text(hotelTravelText("afterChoosing"))
                 .font(.footnote).foregroundStyle(journeyGold)
             Text(journeyText("hotelChoiceNote")).font(.footnote).foregroundStyle(.secondary)
@@ -8672,6 +8674,8 @@ private struct TripPlace: Identifiable, Hashable, Codable {
     // Hotels only, as listed on Apple Maps. Absent in plans saved earlier.
     var phone: String? = nil
     var website: String? = nil
+    // Language the map used when this hotel was looked up.
+    var mapLanguage: String? = nil
 
     func name(_ language: GuideLanguage) -> String {
         PlaceNameBook.placeName(self, language)
@@ -9676,10 +9680,10 @@ private struct MultiDayTripPlannerView: View {
 
     private func hotelCard(_ hotel: TripPlace, key: String, near: TripPlace) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(hotel.nameJa).font(.subheadline.bold()).foregroundStyle(.white)
+            Text(MapLanguage.show(hotel.nameJa, language)).font(.subheadline.bold()).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
             if !hotel.areaJa.isEmpty {
-                Text(hotel.areaJa).font(.caption).foregroundStyle(.secondary)
+                Text(MapLanguage.withOriginal(hotel, language)).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             TripHotelContacts(hotel: hotel, language: language) {
@@ -9700,8 +9704,8 @@ private struct MultiDayTripPlannerView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 12))
         .task(id: hotel.id) {
-            guard hotel.phone == nil, hotel.website == nil,
-                  let updated = await TripHotelSearch.withContacts(hotel), !Task.isCancelled else { return }
+            guard (hotel.phone == nil && hotel.website == nil) || hotel.mapLanguage != MapLanguage.active,
+                  let updated = await TripHotelSearch.refreshed(hotel), updated != hotel, !Task.isCancelled else { return }
             var values = hotels
             for (night, saved) in values where saved.id == updated.id { values[night] = updated }
             if let data = try? JSONEncoder().encode(values), let text = String(data: data, encoding: .utf8) {
@@ -10082,7 +10086,7 @@ private struct MultiDayTripPlannerView: View {
                 }
             }
         case let .checkIn(hotel):
-            row(icon: "bag.fill", color: PlannerTheme.pink, title: hotel.nameJa, detail: h("checkIn"))
+            row(icon: "bag.fill", color: PlannerTheme.pink, title: MapLanguage.show(hotel.nameJa, language), detail: h("checkIn"))
         case let .stay(place, hotel):
             // The first night is the hotel the trip starts from.
             let firstHotel = hotels["first"]
@@ -11055,20 +11059,30 @@ private enum TripHotelSearch {
         return unique(await appleSearch(text))
     }
 
-    /// Phone number and official site for a hotel saved before they were kept.
-    static func withContacts(_ hotel: TripPlace) async -> TripPlace? {
-        let request = MKLocalSearch.Request()
-        request.naturalLanguageQuery = hotel.nameJa
-        request.resultTypes = .pointOfInterest
-        request.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: hotel.lat, longitude: hotel.lng),
-                                            latitudinalMeters: 2_000, longitudinalMeters: 2_000)
-        let found = unique(((try? await MKLocalSearch(request: request).start())?.mapItems ?? []).map { ConfirmedRoutePlace($0) })
-        guard let same = found.first(where: { $0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.3 }),
-              same.phone != nil || same.website != nil else { return nil }
-        var updated = hotel
-        updated.phone = same.phone
-        updated.website = same.website
-        return updated
+    /// A saved hotel as the map describes it now: contacts for plans saved before
+    /// they were kept, and the name in the language chosen since.
+    static func refreshed(_ hotel: TripPlace) async -> TripPlace? {
+        let center = CLLocationCoordinate2D(latitude: hotel.lat, longitude: hotel.lng)
+        let around = MKLocalPointsOfInterestRequest(center: center, radius: 300)
+        around.pointOfInterestFilter = MKPointOfInterestFilter(including: [.hotel])
+        var items = (try? await MKLocalSearch(request: around).start())?.mapItems ?? []
+        let byName = MKLocalSearch.Request()
+        byName.naturalLanguageQuery = hotel.nameJa
+        byName.resultTypes = .pointOfInterest
+        byName.region = MKCoordinateRegion(center: center, latitudinalMeters: 2_000, longitudinalMeters: 2_000)
+        items += (try? await MKLocalSearch(request: byName).start())?.mapItems ?? []
+        let found = unique(items.map { ConfirmedRoutePlace($0) })
+            .sorted { TripPlanEngine.distanceKm($0, hotel) < TripPlanEngine.distanceKm($1, hotel) }
+        // Several hotels can share one terminal building, so the position alone
+        // counts only when the saved entry has no phone to compare.
+        let number = hotel.phone.flatMap(PhoneLink.url)
+        guard let same = found.first(where: { number != nil && $0.phone.flatMap(PhoneLink.url) == number && TripPlanEngine.distanceKm($0, hotel) < 1 })
+                ?? found.first(where: { $0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.3 })
+                ?? found.first(where: { number == nil && TripPlanEngine.distanceKm($0, hotel) < 0.005 }) else { return nil }
+        return TripPlace(id: hotel.id, nameJa: same.nameJa, nameEn: same.nameEn, areaJa: same.areaJa, areaEn: same.areaEn,
+                         lat: hotel.lat, lng: hotel.lng, region: hotel.region, hours: hotel.hours, wiki: hotel.wiki,
+                         phone: same.phone ?? hotel.phone, website: same.website ?? hotel.website,
+                         mapLanguage: MapLanguage.active)
     }
 
     private static func appleHotels(_ center: CLLocationCoordinate2D) async -> [ConfirmedRoutePlace] {
@@ -11114,7 +11128,8 @@ private enum TripHotelSearch {
                 nameJa: place.name, nameEn: place.name, areaJa: place.address, areaEn: place.address,
                 lat: place.latitude, lng: place.longitude,
                 region: TripCatalog.nearestRegion(lat: place.latitude, lng: place.longitude),
-                hours: 0, wiki: "", phone: place.phone, website: place.website)
+                hours: 0, wiki: "", phone: place.phone, website: place.website,
+                mapLanguage: MapLanguage.active)
             // Two searches often return the same building.
             if let same = kept.firstIndex(where: { $0.id == hotel.id || ($0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.2) }) {
                 kept[same].phone = kept[same].phone ?? hotel.phone
@@ -11261,6 +11276,7 @@ private struct TripHotelPickerView: View {
                         Text(h("empty")).font(.subheadline).foregroundStyle(PlannerTheme.coral)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                    MapLanguageNote(language: language)
                     ForEach(results) { hotel in hotelRow(hotel) }
                     Text(h("note")).font(.footnote).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -11287,10 +11303,10 @@ private struct TripHotelPickerView: View {
 
     private func hotelRow(_ hotel: TripPlace) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(hotel.nameJa).font(.headline).foregroundStyle(.white)
+            Text(MapLanguage.show(hotel.nameJa, language)).font(.headline).foregroundStyle(.white)
                 .fixedSize(horizontal: false, vertical: true)
             if !hotel.areaJa.isEmpty {
-                Text(hotel.areaJa).font(.caption).foregroundStyle(.secondary)
+                Text(MapLanguage.withOriginal(hotel, language)).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if let anchor {
@@ -11489,6 +11505,7 @@ private enum AccessText {
 /// Opens the planner during the free days and after the purchase.
 private struct AccessGate: View {
     @ObservedObject private var access = AccessStore.shared
+    @AppStorage("japanDay.language") private var languageCode = "ja"
     @Environment(\.scenePhase) private var phase
     var body: some View {
         Group {
@@ -11500,6 +11517,7 @@ private struct AccessGate: View {
             case .trial, .unlocked: PlannerView()
             }
         }
+        .onChange(of: languageCode) { _ in MapLanguage.apply() }
         .task { await access.refresh() }
         .task { await access.loadProducts() }
         .task {
@@ -11628,5 +11646,103 @@ private enum CourseSpots {
     static func coordinate(_ name: String) -> CLLocationCoordinate2D? {
         guard let point = points[name], point.count == 2 else { return nil }
         return CLLocationCoordinate2D(latitude: point[0], longitude: point[1])
+    }
+}
+
+// Apple Maps answers in the app's own language setting, read once at launch.
+// Setting it to the visitor's choice gives hotel and shop names in that language
+// from the next launch; English comes next where Apple has no translation.
+private enum MapLanguage {
+    /// The language the map is using in this run of the app.
+    static let active: String = {
+        let code = Locale.preferredLanguages.first ?? "ja"
+        if code.hasPrefix("zh") { return code.contains("Hant") || code.hasSuffix("TW") || code.hasSuffix("HK") ? "zht" : "zh" }
+        let base = String(code.prefix { $0 != "-" && $0 != "_" })
+        return base == "nb" || base == "nn" ? "no" : base == "tl" ? "fil" : base
+    }()
+    private static func code(_ language: GuideLanguage) -> String {
+        switch language {
+        case .zh: return "zh-Hans"
+        case .zht: return "zh-Hant"
+        case .no: return "nb"
+        case .pt: return "pt-BR"
+        default: return language.rawValue
+        }
+    }
+    /// Follows the choice made in the app; without one the iPhone's setting stays.
+    static func apply() {
+        _ = active
+        guard let raw = UserDefaults.standard.string(forKey: "japanDay.language"),
+              let language = GuideLanguage(rawValue: raw) else { return }
+        let wanted = language == .ja ? ["ja"] : language == .en ? ["en"] : [code(language), "en"]
+        if UserDefaults.standard.stringArray(forKey: "AppleLanguages") != wanted {
+            UserDefaults.standard.set(wanted, forKey: "AppleLanguages")
+        }
+    }
+
+    private static func hasJapanese(_ text: String, kanaOnly: Bool = false) -> Bool {
+        text.range(of: kanaOnly ? "[\\p{Hiragana}\\p{Katakana}]" : "[\\p{Han}\\p{Hiragana}\\p{Katakana}]", options: .regularExpression) != nil
+    }
+    /// What is still Japanese is spelled in Latin letters. Chinese readers keep it.
+    static func show(_ text: String, _ language: GuideLanguage) -> String {
+        guard ![.ja, .zh, .zht].contains(language), hasJapanese(text) else { return text }
+        return romanized(text)
+    }
+    /// The address, with the Japanese original below it to show a taxi driver.
+    static func withOriginal(_ hotel: TripPlace, _ language: GuideLanguage) -> String {
+        let shown = show(hotel.areaJa, language)
+        guard shown != hotel.areaJa else { return shown }
+        return shown + "\n" + (hasJapanese(hotel.nameJa) ? hotel.nameJa + " " : "") + hotel.areaJa
+    }
+    static func romanized(_ text: String) -> String {
+        let source = (text.folding(options: .widthInsensitive, locale: Locale(identifier: "ja_JP"))
+            .replacingOccurrences(of: "〒", with: "")) as CFString
+        let length = CFStringGetLength(source)
+        let tokenizer = CFStringTokenizerCreate(kCFAllocatorDefault, source, CFRange(location: 0, length: length),
+                                                kCFStringTokenizerUnitWord, Locale(identifier: "ja_JP") as CFLocale)
+        // Endings of an address stay attached to the name: Chiba-ken, Narita-shi.
+        let endings = ["県": "-ken", "府": "-fu", "都": "-to", "市": "-shi", "区": "-ku", "町": "-cho", "村": "-mura",
+                       "郡": "-gun", "丁目": "-chome", "番地": "", "番": "-", "号": "", "号室": ""]
+        var result = "", end = 0
+        func gap(to location: Int) {
+            guard location > end else { return }
+            result += (CFStringCreateWithSubstring(nil, source, CFRange(location: end, length: location - end)) as String)
+        }
+        while CFStringTokenizerAdvanceToNextToken(tokenizer) != [] {
+            let range = CFStringTokenizerGetCurrentTokenRange(tokenizer)
+            gap(to: range.location)
+            end = range.location + range.length
+            let word = CFStringCreateWithSubstring(nil, source, range) as String
+            if let ending = endings[word], !result.isEmpty, result.last != " " { result += ending; continue }
+            var latin = word
+            if hasJapanese(word) {
+                latin = (CFStringTokenizerCopyCurrentTokenAttribute(tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String) ?? word
+                latin = latin.prefix(1).uppercased() + latin.dropFirst()
+            }
+            let joins = result.isEmpty || " -(/&@.".contains(result.last ?? " ")
+            result += joins ? latin : " " + latin
+        }
+        gap(to: length)
+        return result.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+            .trimmingCharacters(in: .whitespaces)
+    }
+}
+
+/// Shown only between choosing a language and the next launch.
+private struct MapLanguageNote: View {
+    let language: GuideLanguage
+    private static let texts: [String: String] = {
+        let json = #"""
+{"ja":"アプリを一度閉じて開き直すと、ホテル名などが日本語で表示されます。","ko":"앱을 완전히 닫았다가 다시 열면 호텔 이름 등이 한국어로 표시됩니다.","zh":"关闭并重新打开应用后，酒店名称等将以中文显示。","en":"Close the app and open it again to see hotel names in English.","th":"ปิดแอปแล้วเปิดใหม่ เพื่อแสดงชื่อโรงแรมเป็นภาษาไทย","fil":"Isara at buksan muli ang app para makita ang mga pangalan ng hotel sa wikang ito.","vi":"Đóng ứng dụng rồi mở lại để xem tên khách sạn bằng ngôn ngữ này.","id":"Tutup lalu buka lagi aplikasi untuk melihat nama hotel dalam bahasa ini.","ms":"Tutup dan buka semula aplikasi untuk melihat nama hotel dalam bahasa ini.","fr":"Fermez puis rouvrez l'application pour voir les noms d'hôtels dans cette langue.","de":"App schließen und neu öffnen, um Hotelnamen in dieser Sprache zu sehen.","hi":"होटल के नाम इस भाषा में देखने के लिए ऐप बंद करके फिर खोलें।","it":"Chiudi e riapri l'app per vedere i nomi degli hotel in questa lingua.","es":"Cierra y vuelve a abrir la app para ver los nombres de hoteles en este idioma.","ru":"Закройте и снова откройте приложение, чтобы видеть названия отелей на этом языке.","nl":"Sluit de app en open hem opnieuw om hotelnamen in deze taal te zien.","pt":"Feche e abra o app novamente para ver os nomes dos hotéis neste idioma.","sv":"Stäng appen och öppna den igen för att se hotellnamn på detta språk.","mn":"Зочид буудлын нэрийг энэ хэлээр харахын тулд аппыг хаагаад дахин нээнэ үү.","ar":"أغلق التطبيق وافتحه مرة أخرى لعرض أسماء الفنادق بهذه اللغة.","tr":"Otel adlarını bu dilde görmek için uygulamayı kapatıp yeniden açın.","pl":"Zamknij aplikację i otwórz ją ponownie, aby zobaczyć nazwy hoteli w tym języku.","my":"ဟိုတယ်အမည်များကို ဤဘာသာစကားဖြင့် မြင်ရန် အက်ပ်ကို ပိတ်ပြီး ပြန်ဖွင့်ပါ။","ne":"होटलका नाम यो भाषामा हेर्न एप बन्द गरी फेरि खोल्नुहोस्।","si":"හෝටල් නම් මෙම භාෂාවෙන් බැලීමට යෙදුම වසා නැවත විවෘත කරන්න.","da":"Luk appen, og åbn den igen for at se hotelnavne på dette sprog.","fi":"Sulje sovellus ja avaa se uudelleen, niin näet hotellien nimet tällä kielellä.","no":"Lukk appen og åpne den igjen for å se hotellnavn på dette språket.","km":"បិទកម្មវិធី រួចបើកម្ដងទៀត ដើម្បីមើលឈ្មោះសណ្ឋាគារជាភាសានេះ។","he":"סגרו את האפליקציה ופתחו אותה שוב כדי לראות את שמות המלונות בשפה זו.","cs":"Zavřete aplikaci a znovu ji otevřete, abyste viděli názvy hotelů v tomto jazyce.","el":"Κλείστε και ανοίξτε ξανά την εφαρμογή για να δείτε τα ονόματα ξενοδοχείων σε αυτή τη γλώσσα.","ro":"Închide și redeschide aplicația pentru a vedea numele hotelurilor în această limbă.","hu":"Zárja be, majd nyissa meg újra az alkalmazást a szállodanevek ezen a nyelven való megjelenítéséhez.","bn":"এই ভাষায় হোটেলের নাম দেখতে অ্যাপটি বন্ধ করে আবার খুলুন।","ur":"ہوٹلوں کے نام اس زبان میں دیکھنے کے لیے ایپ بند کر کے دوبارہ کھولیں۔","uk":"Закрийте та знову відкрийте застосунок, щоб бачити назви готелів цією мовою.","hr":"Zatvorite i ponovno otvorite aplikaciju da biste vidjeli nazive hotela na ovom jeziku."}
+"""#
+        return (try? JSONDecoder().decode([String: String].self, from: Data(json.utf8))) ?? [:]
+    }()
+    var body: some View {
+        if language.rawValue != MapLanguage.active,
+           let note = language == .zht ? Self.texts["zh"].map({ VisitorCopy.show($0, language: .zht) }) : Self.texts[language.rawValue] {
+            Label(note, systemImage: "arrow.clockwise").font(.footnote)
+                .foregroundStyle(PlannerTheme.cyan)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 }
