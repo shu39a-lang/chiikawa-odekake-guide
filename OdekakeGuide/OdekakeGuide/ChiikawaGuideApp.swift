@@ -2537,7 +2537,7 @@ private struct PlannerView: View {
                         let point = item.placemark.coordinate
                         guard CLLocationCoordinate2DIsValid(point),
                               item.placemark.isoCountryCode == nil || item.placemark.isoCountryCode == "JP",
-                              let name = item.name, !name.isEmpty else { continue }
+                              let name = item.name, !name.isEmpty, TripHotelSearch.takesGuests(name) else { continue }
                         let distance = center.distance(from: CLLocation(latitude: point.latitude, longitude: point.longitude))
                         guard distance < 8000 else { continue }
                         let normalized = name.folding(options: [.caseInsensitive, .widthInsensitive], locale: .current)
@@ -2607,7 +2607,7 @@ private struct PlannerView: View {
                         // A nearby hotel across a prefectural border is still nearby.
                         // Distance from the verified landmark is the deciding filter.
                         guard distance <= radius, item.placemark.isoCountryCode == nil || item.placemark.isoCountryCode == "JP",
-                              let name = item.name, !name.isEmpty else { continue }
+                              let name = item.name, !name.isEmpty, TripHotelSearch.takesGuests(name) else { continue }
                         let lodgingName = name.lowercased()
                         guard item.pointOfInterestCategory == .hotel || ["ホテル", "旅館", "民宿", "ペンション", "ゲストハウス", "宿", "hotel", "inn", "ryokan", "lodge", "guesthouse", "resort"]
                             .contains(where: { lodgingName.contains($0) }) else { continue }
@@ -11035,8 +11035,19 @@ private enum TripHotelSearch {
     /// Hotels around a point, nearest first.
     static func nearby(_ place: TripPlace) async -> [TripPlace] {
         let center = CLLocationCoordinate2D(latitude: place.lat, longitude: place.lng)
-        return unique(await appleHotels(center)).filter { TripPlanEngine.distanceKm($0, place) <= 30 }
+        let found = unique(await appleHotels(center).filter { takesGuests($0.name) })
+            .filter { TripPlanEngine.distanceKm($0, place) <= 30 }
+        // An entry with neither a phone nor a site is often a mistake on the map
+        // (a Sapporo hotel listed at Narita). Keep those only where little else exists.
+        let reachable = found.filter { $0.phone != nil || $0.website != nil }
+        return (reachable.count >= 3 ? reachable : found)
             .sorted { TripPlanEngine.distanceKm($0, place) < TripPlanEngine.distanceKm($1, place) }
+    }
+
+    /// Pet hotels and a bakery chain are filed under "hotel" on the map too.
+    static func takesGuests(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return !["pet inn", "pet hotel", "ペット", "ドッグ", "犬", "ル・パン"].contains { lower.contains($0) }
     }
 
     /// A hotel the traveller already booked, by name or address.
