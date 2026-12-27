@@ -601,8 +601,8 @@ private struct RoutePlaceSelectionView: View {
                         dismiss()
                     } label: {
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(place.name).font(.headline)
-                            Text(place.address).font(.caption).foregroundStyle(.secondary)
+                            Text(MapLanguage.show(place.name, language)).font(.headline)
+                            Text(MapLanguage.show(place.address, language)).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
@@ -3085,9 +3085,9 @@ private struct PlannerView: View {
             if let selected = lunchSelection, !showingOtherLunchRestaurants {
                 Label(journeyText("selectedLunch"), systemImage: "checkmark.circle.fill")
                     .font(.caption.bold()).foregroundStyle(PlannerTheme.coral)
-                Text(selected.name).font(.headline)
+                Text(MapLanguage.show(selected.name, language)).font(.headline)
                     .id("focusedLunch")
-                Text(selected.address).font(.subheadline).foregroundStyle(.secondary)
+                Text(MapLanguage.show(selected.address, language)).font(.subheadline).foregroundStyle(.secondary)
                 if let url = placeInfoURL(name: selected.name, address: selected.address, placeId: selected.placeId) {
                     journeyLink(journeyText("menuHours"), url: url)
                 }
@@ -3106,8 +3106,8 @@ private struct PlannerView: View {
             }
             ForEach(lunchResults) { place in
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(place.name).font(.headline)
-                    Text(place.address).font(.subheadline).foregroundStyle(.secondary)
+                    Text(MapLanguage.show(place.name, language)).font(.headline)
+                    Text(MapLanguage.show(place.address, language)).font(.subheadline).foregroundStyle(.secondary)
                     if let url = placeInfoURL(name: place.name, address: place.address, placeId: place.placeId) { journeyLink(journeyText("menuHours"), url: url) }
                     journeyAction(journeyText(lunchSelection?.id == place.id ? "selectedLunch" : "selectLunch"), systemImage: "checkmark.circle", accent: PlannerTheme.coral, selected: lunchSelection?.id == place.id) {
                         lunchSelection = place
@@ -3220,9 +3220,9 @@ private struct PlannerView: View {
             if let selected = dinnerSelection, !showingOtherDinnerRestaurants {
                 Label(journeyText("selectedDinner"), systemImage: "checkmark.circle.fill")
                     .font(.caption.bold()).foregroundStyle(PlannerTheme.coral)
-                Text(selected.name).font(.headline)
+                Text(MapLanguage.show(selected.name, language)).font(.headline)
                     .id("focusedDinner")
-                Text(selected.address).font(.subheadline).foregroundStyle(.secondary)
+                Text(MapLanguage.show(selected.address, language)).font(.subheadline).foregroundStyle(.secondary)
                 if let url = placeInfoURL(name: selected.name, address: selected.address, placeId: selected.placeId) {
                     journeyLink(journeyText("menuHours"), url: url)
                 }
@@ -3247,8 +3247,8 @@ private struct PlannerView: View {
             }
             ForEach(dinnerResults) { place in
                 VStack(alignment: .leading, spacing: 10) {
-                    Text(place.name).font(.headline)
-                    Text(place.address).font(.subheadline).foregroundStyle(.secondary)
+                    Text(MapLanguage.show(place.name, language)).font(.headline)
+                    Text(MapLanguage.show(place.address, language)).font(.subheadline).foregroundStyle(.secondary)
                     // Distance is intentionally hidden; route minutes belong in the transfer card.
                     if let url = placeInfoURL(name: place.name, address: place.address, placeId: place.placeId) { journeyLink(journeyText("menuHours"), url: url) }
                     journeyAction(journeyText(dinnerSelection?.id == place.id ? "selectedDinner" : "selectDinner"), systemImage: dinnerSelection?.id == place.id ? "checkmark.circle.fill" : "fork.knife", accent: PlannerTheme.coral, selected: dinnerSelection?.id == place.id) {
@@ -3530,13 +3530,13 @@ private struct PlannerView: View {
                 selectRoutePlace(origin)
             }
             if let place = confirmedRoutePlaces[routePlaceKey(origin)] {
-                Text(place.name).font(.caption).foregroundStyle(.secondary)
+                Text(MapLanguage.show(place.name, language)).font(.caption).foregroundStyle(.secondary)
             }
             Button(RoutePlaceCopy.get("goal", language)) {
                 selectRoutePlace(destination)
             }
             if let place = confirmedRoutePlaces[routePlaceKey(destination)] {
-                Text(place.name).font(.caption).foregroundStyle(.secondary)
+                Text(MapLanguage.show(place.name, language)).font(.caption).foregroundStyle(.secondary)
             }
         }.font(.subheadline.bold()).foregroundStyle(PlannerTheme.cyan)
     }
@@ -6677,7 +6677,7 @@ private struct OriginalCourseView: View {
                             stops[index].longitude = place.longitude
                         } label: {
                             HStack { Image(systemName: item.latitude == place.latitude && item.longitude == place.longitude ? "checkmark.circle.fill" : "circle")
-                                VStack(alignment: .leading) { Text(place.name); Text(place.address).font(.caption).foregroundStyle(.secondary) }
+                                VStack(alignment: .leading) { Text(MapLanguage.show(place.name, language)); Text(MapLanguage.show(place.address, language)).font(.caption).foregroundStyle(.secondary) }
                             }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                     }
@@ -10564,9 +10564,9 @@ private struct LocalExploreView: View {
                     .frame(width: 38, height: 38)
                     .background(accent.opacity(0.16), in: Circle())
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(spot.name).font(.headline).fixedSize(horizontal: false, vertical: true)
+                    Text(MapLanguage.show(spot.name, language)).font(.headline).fixedSize(horizontal: false, vertical: true)
                     if !spot.address.isEmpty {
-                        Text(spot.address).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        Text(MapLanguage.show(spot.address, language)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                     }
                     Text(distanceText(spot.distance)).font(.caption.bold()).foregroundStyle(PlannerTheme.amber)
                 }
@@ -11674,7 +11674,10 @@ private enum MapLanguage {
         _ = active
         guard let raw = UserDefaults.standard.string(forKey: "japanDay.language"),
               let language = GuideLanguage(rawValue: raw) else { return }
-        let wanted = language == .ja ? ["ja"] : language == .en ? ["en"] : [code(language), "en"]
+        // Listing English second makes Apple prefer it over existing Korean and
+        // Chinese names, so these stand alone.
+        let alone: [GuideLanguage] = [.ja, .en, .ko, .zh, .zht, .th]
+        let wanted = alone.contains(language) ? [code(language)] : [code(language), "en"]
         if UserDefaults.standard.stringArray(forKey: "AppleLanguages") != wanted {
             UserDefaults.standard.set(wanted, forKey: "AppleLanguages")
         }
@@ -11696,13 +11699,16 @@ private enum MapLanguage {
     }
     static func romanized(_ text: String) -> String {
         let source = (text.folding(options: .widthInsensitive, locale: Locale(identifier: "ja_JP"))
-            .replacingOccurrences(of: "〒", with: "")) as CFString
+            .replacingOccurrences(of: "〒", with: "")
+            .replacingOccurrences(of: "第?([0-9]+)(旅客)?ターミナル(ビル)?", with: " Terminal $1 ", options: .regularExpression)) as CFString
         let length = CFStringGetLength(source)
         let tokenizer = CFStringTokenizerCreate(kCFAllocatorDefault, source, CFRange(location: 0, length: length),
                                                 kCFStringTokenizerUnitWord, Locale(identifier: "ja_JP") as CFLocale)
         // Endings of an address stay attached to the name: Chiba-ken, Narita-shi.
         let endings = ["県": "-ken", "府": "-fu", "都": "-to", "市": "-shi", "区": "-ku", "町": "-cho", "村": "-mura",
                        "郡": "-gun", "丁目": "-chome", "番地": "", "番": "-", "号": "", "号室": ""]
+        let words = ["空港": "Airport", "国際": "International", "ホテル": "Hotel", "ターミナル": "Terminal",
+                     "ビル": "Bldg.", "新館": "Annex", "駅": "Station", "駅前": "Ekimae"]
         var result = "", end = 0
         func gap(to location: Int) {
             guard location > end else { return }
@@ -11715,15 +11721,22 @@ private enum MapLanguage {
             let word = CFStringCreateWithSubstring(nil, source, range) as String
             if let ending = endings[word], !result.isEmpty, result.last != " " { result += ending; continue }
             var latin = word
-            if hasJapanese(word) {
+            if let known = words[word] {
+                latin = known
+            } else if hasJapanese(word) {
                 latin = (CFStringTokenizerCopyCurrentTokenAttribute(tokenizer, kCFStringTokenizerAttributeLatinTranscription) as? String) ?? word
+                // Everyday spelling: Osaka and Kuko, not Oosaka and Kuukou.
+                latin = latin.folding(options: .diacriticInsensitive, locale: Locale(identifier: "en_US"))
+                    .replacingOccurrences(of: "ou(?!e)", with: "o", options: .regularExpression)
+                    .replacingOccurrences(of: "oo", with: "o").replacingOccurrences(of: "uu", with: "u")
                 latin = latin.prefix(1).uppercased() + latin.dropFirst()
             }
             let joins = result.isEmpty || " -(/&@.".contains(result.last ?? " ")
             result += joins ? latin : " " + latin
         }
         gap(to: length)
-        return result.replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
+        return result.replacingOccurrences(of: "([0-9]) -([0-9])", with: "$1-$2", options: .regularExpression)
+            .replacingOccurrences(of: "\\s+", with: " ", options: .regularExpression)
             .trimmingCharacters(in: .whitespaces)
     }
 }
