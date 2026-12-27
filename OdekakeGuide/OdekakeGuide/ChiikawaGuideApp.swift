@@ -1,6 +1,7 @@
 // Japan Day Planner — MAP_LINK_FIRST_20261024.
 // Route durations are never synthesized: they are obtained from Apple Maps
-// or a verified Google Routes response for confirmed origin/destination pairs.
+// only, for confirmed origin/destination pairs. FREE_APPLE_MAPS_20261227: the app
+// calls no paid map API and no server of its own.
 // Official addresses and vetted landmark anchors are resolved before routing.
 // Google Maps directions remain directly accessible if a route is unavailable.
 // Multilingual sightseeing, hotel and original-course content are preserved.
@@ -10,8 +11,7 @@ import Foundation
 import MapKit
 import CoreLocation
 import WebKit
-import FirebaseCore
-import FirebaseAppCheck
+import StoreKit
 
 private struct TravelTime: Sendable {
     let minutes: Int
@@ -46,78 +46,6 @@ private struct RoutePoint: Codable, Sendable {
     }
 }
 
-private struct RealGoogleResponse: Decodable, Sendable {
-    struct Travel: Decodable, Sendable { let minutes: Int; let source: String?; let distanceMeters: Double? }
-    let walking: Travel?
-    let driving: Travel?
-    let transit: Travel?
-    // Cloud Run v12 includes these fields; older gateways omit them.
-    struct RouteDiagnostic: Decodable, Sendable { let status: String }
-    let diagnostics: [String: RouteDiagnostic]?
-    let departureTimeUsed: String?
-    let source: String?
-    func minutes(for mode: String) -> Int? {
-        let value: Int?
-        switch mode {
-        case "walking": value = walking?.minutes
-        case "taxi", "driving": value = driving?.minutes
-        default: value = transit?.minutes
-        }
-        guard let value, value > 0 && value < 10_000 else { return nil }
-        let origin = (mode == "walking" ? walking?.source : (mode == "taxi" || mode == "driving") ? driving?.source : transit?.source)?.lowercased() ?? ""
-        let inventedMarkers = ["haversine", "straight_line", "heuristic", "synthetic", "fake_route", "distance_estimate"]
-        guard !inventedMarkers.contains(where: { origin.contains($0) }) else { return nil }
-        return value
-    }
-    // The server returns genuine road/path distance; do not replace it with
-    // straight-line geometry or silently discard it when Google responds first.
-    func mappedTime(for mode: String) -> TravelTime? {
-        guard let count = minutes(for: mode) else { return nil }
-        let record: Travel?
-        switch mode {
-        case "walking": record = walking
-        case "taxi", "driving": record = driving
-        default: record = transit
-        }
-        let measured = record?.distanceMeters
-        let metres = measured.flatMap { $0.isFinite && $0 >= 0 && $0 < 20_000_000 ? $0 : nil }
-        return TravelTime(minutes: count, isApproximate: false, routeMetres: metres)
-    }
-}
-
-private final class ProductionAppCheckFactory: NSObject, AppCheckProviderFactory {
-    func createProvider(with app: FirebaseApp) -> AppCheckProvider? {
-        if #available(iOS 14.0, *) { return AppAttestProvider(app: app) }
-        return DeviceCheckProvider(app: app)
-    }
-}
-
-// Google Routes must be contacted through the user's configured server. Its
-// private Google Cloud API key is never embedded in a downloadable iPhone app.
-// The endpoint, payload and App Check token match the existing server contract.
-// A place returned by authenticated Google Places keeps its identity throughout
-// the itinerary, without exporting credentials or guessing nearby landmarks.
-private actor GooglePlaceIdentityRegistry {
-    static let shared = GooglePlaceIdentityRegistry()
-    private var byCoordinate: [String: Set<String>] = [:]
-    private func key(_ point: CLLocationCoordinate2D) -> String {
-        String(format: "%.6f,%.6f", point.latitude, point.longitude)
-    }
-    func record(_ places: [GoogleMappedPlace]) {
-        for place in places {
-            let id = place.id
-            guard id.range(of: "^[A-Za-z0-9_-]{8,300}$", options: .regularExpression) != nil,
-                  CLLocationCoordinate2DIsValid(place.coordinate) else { continue }
-            byCoordinate[key(place.coordinate), default: []].insert(id)
-        }
-        if byCoordinate.count > 1500 { byCoordinate.removeAll(keepingCapacity: true) }
-    }
-    func id(at point: CLLocationCoordinate2D) -> String? {
-        guard let ids = byCoordinate[key(point)], ids.count == 1 else { return nil }
-        return ids.first
-    }
-}
-
 private enum JourneyDepartureClock {
     static func nextTravelTime(_ minuteOfDay: Int?) -> Date {
         var calendar = Calendar(identifier: .gregorian)
@@ -129,126 +57,6 @@ private enum JourneyDepartureClock {
     }
 }
 
-// GOOGLE_ROUTES_V12_BATCHED_20261022
-// One Google request for walking + driving, one date-scoped request for transit.
-// The server runs independent route-mode calculations internally. Identical
-// concurrent user-interface requests are deduplicated at the gateway actor.
-private actor VerifiedGoogleRoutesV12 {
-    static let shared = VerifiedGoogleRoutesV12()
-    private let service = URL(string: "https://japan-day-planner-api-759944709116.asia-northeast1.run.app/api/routes")!
-    private typealias Outcome = (response: RealGoogleResponse?, error: String?)
-    private struct RequestBody: Encodable {
-        let origin: RoutePoint
-        let destination: RoutePoint
-        let modes: [String]
-        let departureTime: String?
-    }
-    private static func sameDeparture(_ requested: String, _ returned: String) -> Bool {
-        if requested == returned { return true }
-        let formatter = ISO8601DateFormatter()
-        func parse(_ value: String) -> Date? {
-            formatter.formatOptions = [.withInternetDateTime]
-            if let date = formatter.date(from: value) { return date }
-            formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-            return formatter.date(from: value)
-        }
-        guard let a = parse(requested), let b = parse(returned) else { return false }
-        return abs(a.timeIntervalSince(b)) < 1
-    }
-    private var completed: [String: (Date, RealGoogleResponse)] = [:]
-    private var pending: [String: Task<Outcome, Never>] = [:]
-    private var errors: [String: String] = [:]
-    private func pair(_ a: RoutePoint, _ b: RoutePoint) -> String {
-        String(format: "%.6f,%.6f>%.6f,%.6f", a.lat, a.lng, b.lat, b.lng) +
-            "|\(a.placeId ?? "")|\(b.placeId ?? "")"
-    }
-    func failure(from a: RoutePoint, to b: RoutePoint) -> String? {
-        let key = pair(a, b)
-        return errors[key + "|walking"] ?? errors[key + "|driving"] ?? errors[key + "|transit"]
-    }
-    func route(from start: RoutePoint, to end: RoutePoint,
-               mode: String, plannedDepartureMinutes: Int? = nil) async -> TravelTime? {
-        guard !Task.isCancelled else { return nil }
-        let googleMode = mode == "taxi" ? "driving" : mode
-        guard ["walking", "driving", "transit"].contains(googleMode) else { return nil }
-        let transit = googleMode == "transit"
-        let plannedDate: Date? = transit ? JourneyDepartureClock.nextTravelTime(plannedDepartureMinutes) : nil
-        let epochMinute = plannedDate.map { Int($0.timeIntervalSince1970 / 60) } ?? 0
-        let modes = transit ? ["transit"] : ["walking", "driving"]
-        let pairID = pair(start, end)
-        let groupKey = "\(pairID)|\(transit ? "rail" : "ground")|\(epochMinute)"
-        let ttl: TimeInterval = transit ? 75 : 600
-        if let saved = completed[groupKey], Date().timeIntervalSince(saved.0) < ttl,
-           let confirmed = saved.1.mappedTime(for: mode) {
-            return confirmed
-        }
-        if let running = pending[groupKey] {
-            return (await running.value).response?.mappedTime(for: mode)
-        }
-        let endpoint = service
-        let worker = Task<Outcome, Never> {
-            do {
-                let proof = try await AppCheck.appCheck().token(forcingRefresh: false)
-                guard !proof.token.isEmpty else { return (nil, "Firebase App Checkの認証情報なし") }
-                let fmt = ISO8601DateFormatter()
-                fmt.formatOptions = [.withInternetDateTime]
-                let payload = RequestBody(origin: start, destination: end,
-                    modes: modes, departureTime: plannedDate.map { fmt.string(from: $0) })
-                var request = URLRequest(url: endpoint)
-                request.httpMethod = "POST"
-                request.timeoutInterval = 17
-                request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-                request.setValue(proof.token, forHTTPHeaderField: "X-Firebase-AppCheck")
-                request.httpBody = try JSONEncoder().encode(payload)
-                let (data, raw) = try await URLSession.shared.data(for: request)
-                guard let http = raw as? HTTPURLResponse else { return (nil, "Cloud RunからのHTTP応答なし") }
-                guard (200..<300).contains(http.statusCode) else {
-                    return (nil, "Cloud Run HTTP \(http.statusCode)（App Check・通信権限・API設定）")
-                }
-                guard let response = try? JSONDecoder().decode(RealGoogleResponse.self, from: data) else {
-                    return (nil, "Cloud Runの応答形式が不一致")
-                }
-                if transit {
-                    guard response.source?.contains("Google Routes API") == true,
-                          let requested = payload.departureTime,
-                          let returned = response.departureTimeUsed,
-                          Self.sameDeparture(requested, returned) else {
-                        return (nil, "電車の時刻が送信した時刻と一致しません")
-                    }
-                }
-                return (response, nil)
-            } catch {
-                return (nil, "Cloud Runの通信・Firebase App Checkに失敗")
-            }
-        }
-        pending[groupKey] = worker
-        let result = await worker.value
-        pending.removeValue(forKey: groupKey)
-        if let response = result.response {
-            // Accept only real map routes. Never cache the unavailability of a
-            // different mode as though it had a confirmed travel time.
-            if modes.contains(where: { response.mappedTime(for: $0) != nil }) {
-                completed[groupKey] = (Date(), response)
-                if completed.count > 360 {
-                    completed = completed.filter { Date().timeIntervalSince($0.value.0) < 600 }
-                }
-            }
-            for lookupMode in modes {
-                let issue = response.diagnostics?[lookupMode]?.status ?? "no_route"
-                if response.mappedTime(for: lookupMode) != nil {
-                    errors.removeValue(forKey: pairID + "|" + lookupMode)
-                } else {
-                    errors[pairID + "|" + lookupMode] = "Google Routes \(lookupMode): \(issue)"
-                }
-            }
-            return response.mappedTime(for: mode)
-        }
-        for lookupMode in modes { errors[pairID + "|" + lookupMode] = result.error ?? "Cloud Run通信失敗" }
-        completed.removeValue(forKey: groupKey)
-        return nil
-    }
-}
-
 // SHARED_JOURNEY_ENGINE_20261023
 // View tasks subscribe to shared work. Leaving a screen does not discard a
 // resolved location or cancel a request needed by another journey screen.
@@ -256,15 +64,13 @@ private actor VerifiedGoogleRoutesV12 {
 private final class PlaceLookupAttempt {
     private var continuation: CheckedContinuation<MKMapItem?, Never>?
     private var jobs: [Task<Void, Never>] = []
-    private var remaining = 2
+    private var remaining = 1
 
-    func run(apple: @escaping @MainActor () async -> MKMapItem?,
-             google: @escaping @MainActor () async -> MKMapItem?) async -> MKMapItem? {
+    func run(apple: @escaping @MainActor () async -> MKMapItem?) async -> MKMapItem? {
         await withCheckedContinuation { continuation in
             self.continuation = continuation
             jobs = [
                 Task { self.accept(await apple()) },
-                Task { self.accept(await google()) },
                 Task {
                     do { try await Task.sleep(nanoseconds: 25_000_000_000) }
                     catch { return }
@@ -291,7 +97,7 @@ private final class PlaceLookupAttempt {
 private actor JourneyRouteAttempt {
     private var continuation: CheckedContinuation<TravelTime?, Never>?
     private var jobs: [Task<Void, Never>] = []
-    private var remaining = 2
+    private var remaining = 1
     private let separation: Double
     private let mode: String
     init(separation: Double, mode: String) {
@@ -306,11 +112,6 @@ private actor JourneyRouteAttempt {
             jobs = [
                 Task {
                     let result = await NativeMapDirections.realRoute(from: start, to: end,
-                        mode: mode, plannedDepartureMinutes: departure)
-                    self.accept(result)
-                },
-                Task {
-                    let result = await VerifiedGoogleRoutesV12.shared.route(from: start, to: end,
                         mode: mode, plannedDepartureMinutes: departure)
                     self.accept(result)
                 },
@@ -517,13 +318,11 @@ private enum UniversalPlaceResolver {
         let attempt = PlaceLookupAttempt()
         return await attempt.run(
             apple: { await providerLookup(text: text, names: names, prefecture: prefecture,
-                                          center: center, google: false) },
-            google: { await providerLookup(text: text, names: names, prefecture: prefecture,
-                                           center: center, google: true) })
+                                          center: center) })
     }
 
     private static func providerLookup(text: String, names: [String], prefecture: String?,
-                                       center: CLLocationCoordinate2D?, google: Bool) async -> MKMapItem? {
+                                       center: CLLocationCoordinate2D?) async -> MKMapItem? {
         var candidates: [Candidate] = []
         func admit(_ item: MKMapItem, label: String, address: String,
                    iso: String? = nil, admin: String? = nil) {
@@ -577,30 +376,20 @@ private enum UniversalPlaceResolver {
             guard !Task.isCancelled else { return nil }
             let qualified = term == names.first && text.contains(",") ? text : term
             let searchText = prefecture.map { qualified.contains($0) ? qualified : "\(qualified), \($0), Japan" } ?? qualified
-            if google {
-                let places = await GooglePlacesGateway.shared.search(searchText,
-                    near: center.map { RoutePoint($0) }, radius: 50_000)
-                for place in places {
-                    let item = MKMapItem(placemark: MKPlacemark(coordinate: place.coordinate))
-                    item.name = place.name
-                    admit(item, label: place.name, address: place.address)
-                }
-            } else {
-                let request = MKLocalSearch.Request()
-                request.naturalLanguageQuery = searchText
-                request.resultTypes = [.address, .pointOfInterest]
-                if let center {
-                    request.region = MKCoordinateRegion(center: center,
-                        latitudinalMeters: 100_000, longitudinalMeters: 100_000)
-                }
-                let search = MKLocalSearch(request: request)
-                let response = try? await withTaskCancellationHandler(operation: {
-                    try await search.start()
-                }, onCancel: { search.cancel() })
-                for item in response?.mapItems ?? [] {
-                    admit(item, label: item.name ?? "", address: item.placemark.title ?? "",
-                          iso: item.placemark.isoCountryCode, admin: item.placemark.administrativeArea)
-                }
+            let request = MKLocalSearch.Request()
+            request.naturalLanguageQuery = searchText
+            request.resultTypes = [.address, .pointOfInterest]
+            if let center {
+                request.region = MKCoordinateRegion(center: center,
+                    latitudinalMeters: 100_000, longitudinalMeters: 100_000)
+            }
+            let search = MKLocalSearch(request: request)
+            let response = try? await withTaskCancellationHandler(operation: {
+                try await search.start()
+            }, onCancel: { search.cancel() })
+            for item in response?.mapItems ?? [] {
+                admit(item, label: item.name ?? "", address: item.placemark.title ?? "",
+                      iso: item.placemark.isoCountryCode, admin: item.placemark.administrativeArea)
             }
             if !candidates.isEmpty { break }
         }
@@ -636,35 +425,41 @@ private enum NativeMapDirections {
         case "taxi": request.transportType = .automobile
         default: request.transportType = .transit
         }
-        // ETA is faster, but in some regions it fails even when full
-        // Apple Maps directions can be computed. Use real routed path duration
-        // as a fallback, never a straight-line speed estimate.
-        let directions = MKDirections(request: request)
-        guard !Task.isCancelled else { return nil }
-        if let eta = try? await withTaskCancellationHandler(operation: {
-            try await directions.calculateETA()
-        }, onCancel: { directions.cancel() }),
-           eta.transportType == request.transportType,
-           eta.expectedTravelTime.isFinite, eta.expectedTravelTime > 0,
-           eta.distance.isFinite, eta.distance >= 0 {
-            let minutes = Int(ceil(eta.expectedTravelTime / 60))
-            if minutes > 0 && minutes < 10_000 {
-                return TravelTime(minutes: minutes, isApproximate: false, routeMetres: eta.distance)
+        // Apple limits how many routes one iPhone may ask for in a short time.
+        // Wait and ask again instead of showing that leg without a time.
+        for attempt in 0..<4 {
+            guard !Task.isCancelled else { return nil }
+            let directions = MKDirections(request: request)
+            do {
+                let eta = try await withTaskCancellationHandler(operation: {
+                    try await directions.calculateETA()
+                }, onCancel: { directions.cancel() })
+                if eta.transportType == request.transportType, eta.distance.isFinite, eta.distance >= 0,
+                   let count = wholeMinutes(eta.expectedTravelTime) {
+                    return TravelTime(minutes: count, isApproximate: false, routeMetres: eta.distance)
+                }
+                break
+            } catch {
+                guard (error as? MKError)?.code == .loadingThrottled, attempt < 3 else { break }
+                try? await Task.sleep(nanoseconds: 5_000_000_000)
             }
         }
-        guard !Task.isCancelled else { return nil }
+        // In some regions the ETA fails although the full route exists. Apple
+        // offers full routes for walking and driving, not for public transport.
+        guard mode != "transit", !Task.isCancelled else { return nil }
         let retry = MKDirections(request: request)
         guard let response = try? await withTaskCancellationHandler(operation: {
             try await retry.calculate()
         }, onCancel: { retry.cancel() }) else { return nil }
         guard let mapped = response.routes.first(where: {
-            $0.transportType == request.transportType &&
-            $0.expectedTravelTime.isFinite && $0.expectedTravelTime > 0 &&
-            $0.distance.isFinite && $0.distance >= 0
-        }) else { return nil }
-        let minutes = Int(ceil(mapped.expectedTravelTime / 60))
-        guard minutes > 0, minutes < 10_000 else { return nil }
-        return TravelTime(minutes: minutes, isApproximate: false, routeMetres: mapped.distance)
+            $0.transportType == request.transportType && $0.distance.isFinite && $0.distance >= 0
+        }), let count = wholeMinutes(mapped.expectedTravelTime) else { return nil }
+        return TravelTime(minutes: count, isApproximate: false, routeMetres: mapped.distance)
+    }
+    private static func wholeMinutes(_ seconds: TimeInterval) -> Int? {
+        guard seconds.isFinite, seconds > 0 else { return nil }
+        let value = Int(ceil(seconds / 60))
+        return value > 0 && value < 10_000 ? value : nil
     }
 }
 
@@ -727,75 +522,6 @@ private enum SharedTravelEstimator {
     }
 }
 
-// A shared Google Places channel for venues, accommodation and restaurants.
-// All results are checked locally against the actual selected coordinate.
-private struct GoogleMappedPlace: Decodable, Sendable {
-    let id: String
-    let name: String
-    let address: String
-    let lat: Double
-    let lng: Double
-    let type: String
-    var coordinate: CLLocationCoordinate2D { CLLocationCoordinate2D(latitude:lat,longitude:lng) }
-}
-private struct GoogleMappedPlaces: Decodable { let places: [GoogleMappedPlace] }
-private struct GoogleMappedHotels: Decodable { let hotels: [GoogleMappedPlace] }
-private struct GoogleMappedRestaurants: Decodable { let restaurants: [GoogleMappedPlace] }
-
-private actor GooglePlacesGateway {
-    static let shared = GooglePlacesGateway()
-    private let base = URL(string:"https://japan-day-planner-api-759944709116.asia-northeast1.run.app")!
-    private var unavailable: [String:Date] = [:]
-    private func post<Response:Decodable, Body:Encodable>(endpoint: String,body: Body) async -> Response? {
-        // Each location request is independent: no whole-endpoint circuit breaker.
-        do {
-            let appCheck = try await AppCheck.appCheck().token(forcingRefresh:false)
-            var request = URLRequest(url:base.appendingPathComponent(endpoint))
-            request.httpMethod="POST"
-            request.timeoutInterval=18
-            request.setValue("application/json",forHTTPHeaderField:"Content-Type")
-            request.setValue(appCheck.token,forHTTPHeaderField:"X-Firebase-AppCheck")
-            request.httpBody=try JSONEncoder().encode(body)
-            let (data,response)=try await URLSession.shared.data(for:request)
-            guard let status=response as? HTTPURLResponse,
-                  (200..<300).contains(status.statusCode) else { throw URLError(.badServerResponse) }
-            return try JSONDecoder().decode(Response.self,from:data)
-        } catch {
-            // A failing hotel service must never disable restaurants or routes.
-            // Do not poison unrelated location searches after a single failure.
-            return nil
-        }
-    }
-    func search(_ query:String,near center:RoutePoint?,radius:Int) async -> [GoogleMappedPlace] {
-        struct Body:Encodable { let query:String;let center:RoutePoint?;let radiusMeters:Int;let maxResults:Int }
-        let result:GoogleMappedPlaces? = await post(endpoint:"api/places",
-            body:Body(query:query,center:center,radiusMeters:radius,maxResults:10))
-        let confirmed = result?.places ?? []
-        await GooglePlaceIdentityRegistry.shared.record(confirmed)
-        return confirmed
-    }
-    func hotels(near center:RoutePoint) async -> [GoogleMappedPlace] {
-        await hotelsIfAvailable(near: center) ?? []
-    }
-    // nil = the request failed (network, App Check, HTTP or format error);
-    // [] = the service answered and found no accommodation.
-    func hotelsIfAvailable(near center:RoutePoint) async -> [GoogleMappedPlace]? {
-        struct Body:Encodable {let center:RoutePoint;let maxResults:Int}
-        guard let result:GoogleMappedHotels = await post(endpoint:"api/hotels",body:Body(center:center,maxResults:5)) else {
-            return nil
-        }
-        await GooglePlaceIdentityRegistry.shared.record(result.hotels)
-        return result.hotels
-    }
-    func restaurants(near center:RoutePoint) async -> [GoogleMappedPlace] {
-        struct Body:Encodable {let center:RoutePoint;let maxResults:Int}
-        let result:GoogleMappedRestaurants? = await post(endpoint:"api/restaurants",body:Body(center:center,maxResults:8))
-        let confirmed = result?.restaurants ?? []
-        await GooglePlaceIdentityRegistry.shared.record(confirmed)
-        return confirmed
-    }
-}
-
 // ROUTE_ENDPOINT_SELECTION_20261023: retain actual map results, not display labels.
 private struct ConfirmedRoutePlace: Identifiable, Sendable {
     let id: String
@@ -818,10 +544,6 @@ private struct ConfirmedRoutePlace: Identifiable, Sendable {
         name = item.name ?? item.placemark.title ?? ""
         address = item.placemark.title ?? ""
         id = "\(latitude)|\(longitude)|\(name)"
-    }
-    init(_ place: GoogleMappedPlace) {
-        id = place.id; name = place.name; address = place.address
-        latitude = place.lat; longitude = place.lng
     }
 }
 private struct RoutePlaceSelection: Identifiable {
@@ -889,11 +611,6 @@ private struct RoutePlaceSelectionView: View {
         searchTask = Task { @MainActor in
             let qualified = term.contains(request.prefecture) ? term : "\(term), \(request.prefecture), Japan"
             await withTaskGroup(of: [ConfirmedRoutePlace].self) { group in
-                group.addTask {
-                    await GooglePlacesGateway.shared.search(qualified,
-                        near: request.center.map { RoutePoint($0) }, radius: 50_000)
-                        .map { ConfirmedRoutePlace($0) }
-                }
                 group.addTask {
                     let native = MKLocalSearch.Request()
                     native.naturalLanguageQuery = qualified
@@ -978,12 +695,8 @@ private struct GuideData: Decodable {
 
 @main
 struct JapanDayPlannerApp: App {
-    init() {
-        AppCheck.setAppCheckProviderFactory(ProductionAppCheckFactory())
-        FirebaseApp.configure()
-    }
     var body: some Scene {
-        WindowGroup { PlannerView() }
+        WindowGroup { AccessGate() }
     }
 }
 
@@ -1393,6 +1106,7 @@ private struct PlannerView: View {
                 Text(text("tagline")).font(.headline).foregroundStyle(.white)
                     .fixedSize(horizontal: false, vertical: true)
                 tripPlannerEntry
+                AccessStatusBar(language: language)
                 if pickedCourse {
                     // Returning home must not discard the plan in progress.
                     Button { showingGuide = true } label: {
@@ -2406,11 +2120,11 @@ private struct PlannerView: View {
         hotelSearchError = false
         hotelSearchOutcome = "cancelled"
     }
-    private func finishHotelSearch(googleFailed: Bool) {
+    private func finishHotelSearch(lookupFailed: Bool) {
         hotelSearching = false
         hotelSearchTask = nil
         hotelSearchError = hotelResults.isEmpty
-        hotelSearchOutcome = hotelResults.isEmpty ? (googleFailed ? "network" : "empty") : nil
+        hotelSearchOutcome = hotelResults.isEmpty ? (lookupFailed ? "network" : "empty") : nil
     }
     // Towns and streets are not always indexed as a single Apple Maps POI.
     // Use their actual local center, never the prefectural capital.
@@ -2796,9 +2510,7 @@ private struct PlannerView: View {
                 var suggestions = knownLocalHotelFallbacks(near: coordinate)
                 var seen = Set(suggestions.map { $0.name.folding(options: [.caseInsensitive, .widthInsensitive], locale: .current) })
                 if !suggestions.isEmpty { hotelResults = suggestions }
-                // Start Google early, but never keep the hotel screen blank while
-                // Cloud Run searches up to five geographic rings sequentially.
-                let googleHotelsTask = Task { await GooglePlacesGateway.shared.hotelsIfAvailable(near: RoutePoint(coordinate)) }
+                var lookupFailed = false
                 let firstNativeSearch = MKLocalPointsOfInterestRequest(center: coordinate, radius: 8000)
                 firstNativeSearch.pointOfInterestFilter = MKPointOfInterestFilter(including: [.hotel])
                 if let native = try? await MKLocalSearch(request: firstNativeSearch).start() {
@@ -2821,46 +2533,8 @@ private struct PlannerView: View {
                             phone: item.phoneNumber, website: item.url?.absoluteString,
                             distance: distance, anchorLatitude: coordinate.latitude, anchorLongitude: coordinate.longitude))
                     }
-                    guard hotelSearchID == token, !Task.isCancelled else {
-                        googleHotelsTask.cancel(); return
-                    }
+                    guard hotelSearchID == token, !Task.isCancelled else { return }
                     if !suggestions.isEmpty { hotelResults = Array(suggestions.sorted { $0.distance < $1.distance }.prefix(5)) }
-                }
-                // Actual Google accommodation listings, each geofenced to the selected start.
-                let googleAnswer = await googleHotelsTask.value
-                let googleFailed = googleAnswer == nil
-                let googleHotels = googleAnswer ?? []
-                guard hotelSearchID == token, !Task.isCancelled else { return }
-                // A hotels-only endpoint can return no results around rural or
-                // mountain attractions. Search nearby accommodation names too.
-                // Keep the same 30-km geofence and name/category validation.
-                var accommodationPlaces = googleHotels
-                if suggestions.count + googleHotels.count < desiredHotelTarget(for: routePrefecture) {
-                    for query in ["ホテル 旅館", "宿泊施設"] {
-                        let additional = await GooglePlacesGateway.shared.search(query,
-                            near: RoutePoint(coordinate), radius: 30_000)
-                        accommodationPlaces.append(contentsOf: additional)
-                    }
-                }
-                for found in accommodationPlaces {
-                    guard CLLocationCoordinate2DIsValid(found.coordinate),
-                          found.lat.isFinite, found.lng.isFinite,
-                          !found.name.trimmingCharacters(in:.whitespacesAndNewlines).isEmpty else { continue }
-                    let category=found.type.lowercased(), title=found.name.lowercased()
-                    let markers=["hotel","lodging","inn","ryokan","guest","hostel","resort","motel"]
-                    let japanese=["ホテル","旅館","民宿","山荘","ペンション","ホステル"]
-                    guard markers.contains(where: {category.contains($0) || title.contains($0)}) ||
-                          japanese.contains(where:{found.name.contains($0)}) else { continue }
-                    let metres=center.distance(from:CLLocation(latitude:found.lat,longitude:found.lng))
-                    guard metres <= 30_000 else { continue }
-                    let dedupe=found.name.folding(options:[.caseInsensitive,.widthInsensitive],locale:.current)
-                    guard seen.insert(dedupe).inserted else { continue }
-                    suggestions.append(HotelSuggestion(id:found.id,name:found.name,address:found.address,
-                        latitude:found.lat,longitude:found.lng,phone:nil,website:nil,distance:metres,
-                        anchorLatitude:coordinate.latitude,anchorLongitude:coordinate.longitude))
-                }
-                if !suggestions.isEmpty {
-                    hotelResults=Array(suggestions.sorted {$0.distance < $1.distance}.prefix(5))
                 }
                 if let fallback = verifiedFallbackHotel(near: coordinate) {
                     suggestions.append(fallback)
@@ -2888,6 +2562,8 @@ private struct PlannerView: View {
                         nearbyItems += try await MKLocalSearch(request: poi).start().mapItems
                         guard hotelSearchID == token else { return }
                     } catch {
+                        // No match is an answer; anything else is a failed search.
+                        if (error as? MKError)?.code != .placemarkNotFound { lookupFailed = true }
                         guard hotelSearchID == token else { return }
                     }
                     for term in ["ホテル 旅館"] {
@@ -2901,6 +2577,8 @@ private struct PlannerView: View {
                             nearbyItems += try await MKLocalSearch(request: request).start().mapItems
                             guard hotelSearchID == token else { return }
                         } catch {
+                        // No match is an answer; anything else is a failed search.
+                        if (error as? MKError)?.code != .placemarkNotFound { lookupFailed = true }
                             guard hotelSearchID == token else { return }
                         }
                     }
@@ -2932,10 +2610,10 @@ private struct PlannerView: View {
                 }
                 // Results are sorted by geographic proximity for search only.
                 hotelResults = Array(hotelResults.sorted { $0.distance < $1.distance }.prefix(5))
-                finishHotelSearch(googleFailed: googleFailed)
+                finishHotelSearch(lookupFailed: lookupFailed)
             } catch {
                 guard hotelSearchID == token else { return }
-                finishHotelSearch(googleFailed: true)
+                finishHotelSearch(lookupFailed: true)
             }
         }
     }
@@ -3065,8 +2743,7 @@ private struct PlannerView: View {
             }
             guard !Task.isCancelled, requestKey == hotelTravelKey else { return }
             if hotelTravelMinutes["walking"] == nil && hotelTravelMinutes["taxi"] == nil {
-                hotelTravelDiagnosis = await VerifiedGoogleRoutesV12.shared.failure(from: fromPoint, to: toPoint)
-                    ?? "地図からホテルへの実経路を取得できませんでした。"
+                hotelTravelDiagnosis = "地図からホテルへの実経路を取得できませんでした。"
             } else { hotelTravelDiagnosis = nil }
             hotelTravelLoading = false
         } catch {
@@ -3451,8 +3128,18 @@ private struct PlannerView: View {
             found.append(DinnerPlace(id:id,name:name,address:address,
                 latitude:latitude,longitude:longitude,distance:metres,placeId:placeId))
         }
-        let google=await GooglePlacesGateway.shared.restaurants(near:RoutePoint(coordinate))
-        for p in google { append(p.name,p.address,p.lat,p.lng,p.id) }
+        // Every kind of place to eat close by, then a wider search by word.
+        for radius in [1_000.0, 3_000.0] {
+            guard !Task.isCancelled else { return [] }
+            let nearby=MKLocalPointsOfInterestRequest(center:coordinate,radius:radius)
+            nearby.pointOfInterestFilter=MKPointOfInterestFilter(including:[.restaurant])
+            for item in (try? await MKLocalSearch(request:nearby).start())?.mapItems ?? [] {
+                guard let name=item.name else { continue }
+                let point=item.placemark.coordinate
+                append(name,item.placemark.title ?? name,point.latitude,point.longitude)
+            }
+            if found.count >= 8 { break }
+        }
         if found.count < 6 {
             for term in ["レストラン","食事","飲食店"] {
                 guard !Task.isCancelled else { return [] }
@@ -3638,7 +3325,7 @@ private struct PlannerView: View {
         return "\(mapName), \(prefecture), Japan"
     }
     // Official Google Maps URL format. Place names remain usable even when
-    // Apple/Google Places name lookup or our Cloud Run service is unavailable.
+    // Apple Maps name lookup is unavailable.
     // A user's explicitly selected place is passed as its exact lat/lng.
     private func mapURL(origin: String? = nil, destination: String, mode: String) -> URL? {
         let target = confirmedRoutePlaces[routePlaceKey(destination)]?.query ?? destination
@@ -3948,8 +3635,7 @@ private struct PlannerView: View {
                 }
             }
             if routeLegTimes[key]?["walking"] == nil && routeLegTimes[key]?["taxi"] == nil {
-                let googleError = await VerifiedGoogleRoutesV12.shared.failure(from: fromPoint, to: toPoint)
-                routeLegDiagnostics[key] = googleError ?? "地図の実経路を取得できませんでした。経路ボタンで確認してください。"
+                routeLegDiagnostics[key] = "地図の実経路を取得できませんでした。経路ボタンで確認してください。"
             } else { routeLegDiagnostics[key] = nil }
         } catch {
             if !Task.isCancelled {
@@ -7080,21 +6766,7 @@ private struct OriginalCourseView: View {
             let center = CLLocation(latitude: latitude, longitude: longitude)
             var found: [String: OriginalNearbyPlace] = [:]
             let queries = kind == "sight" ? ["観光名所", "博物館", "公園"] : ["レストラン", "食堂"]
-            let google: [GoogleMappedPlace]
-            if kind == "sight" {
-                google = await GooglePlacesGateway.shared.search("観光名所",
-                    near:RoutePoint(coordinate),radius:5000)
-            } else {
-                google = await GooglePlacesGateway.shared.restaurants(near:RoutePoint(coordinate))
-            }
-            for place in google {
-                let metres = center.distance(from: CLLocation(latitude:place.lat,longitude:place.lng))
-                guard metres.isFinite,metres >= 30,metres <= 5000, !place.name.isEmpty else { continue }
-                let mapped=OriginalPlace(name:place.name,address:place.address,
-                    latitude:place.lat,longitude:place.lng)
-                found[mapped.id]=OriginalNearbyPlace(place:mapped,distance:Int(metres.rounded()))
-            }
-            if found.count < 7 { for query in queries {
+            for query in queries {
                 guard nearbySearchID == token else { return }
                 let request = MKLocalSearch.Request()
                 request.naturalLanguageQuery = query
@@ -7115,7 +6787,7 @@ private struct OriginalCourseView: View {
                     found[place.id] = OriginalNearbyPlace(place: place, distance: Int(distance.rounded()))
                 }
                 if found.count >= 8 { break }
-            } }
+            }
             guard nearbySearchID == token else { return }
             nearbyResults = Array(found.values.sorted { $0.distance < $1.distance }.prefix(8))
             nearbySearching = false
@@ -7186,13 +6858,8 @@ private struct OriginalCourseView: View {
                 guard let lat=stop.latitude,let lng=stop.longitude else { return nil }
                 return RoutePoint(CLLocationCoordinate2D(latitude:lat,longitude:lng))
             }
-            let google = await GooglePlacesGateway.shared.search(query,near:center,radius:50_000)
-            var found: [OriginalPlace] = google.compactMap { place in
-                guard CLLocationCoordinate2DIsValid(place.coordinate),!place.name.isEmpty else { return nil }
-                return OriginalPlace(name:place.name,address:place.address,
-                    latitude:place.lat,longitude:place.lng)
-            }
-            if found.count < 4 {
+            var found: [OriginalPlace] = []
+            do {
                 let request = MKLocalSearch.Request()
                 request.naturalLanguageQuery = query
                 request.resultTypes = [.address, .pointOfInterest]
@@ -10485,7 +10152,6 @@ private struct LocalExploreGenre: Identifiable {
     let id: String
     let labels: [String]
     let symbol: String
-    let googleQueries: [String]
     let appleQueries: [String]
     let categories: [MKPointOfInterestCategory]
     let rankFirst: Bool
@@ -10495,44 +10161,44 @@ private struct LocalExploreGenre: Identifiable {
 
     static let sights: [LocalExploreGenre] = [
         LocalExploreGenre(id: "top", labels: ["おすすめ観光", "추천 관광", "推荐景点", "Top sights", "ที่เที่ยวแนะนำ"], symbol: "star.fill",
-            googleQueries: ["観光名所", "人気 観光スポット"], appleQueries: ["観光地", "名所"],
+            appleQueries: ["観光地", "名所"],
             categories: [.museum, .park, .amusementPark, .aquarium, .zoo, .nationalPark], rankFirst: true),
         LocalExploreGenre(id: "shrine", labels: ["神社・お寺", "신사·절", "神社·寺庙", "Shrines & temples", "ศาลเจ้าและวัด"], symbol: "building.columns.fill",
-            googleQueries: ["神社", "寺"], appleQueries: ["神社", "寺"], categories: [], rankFirst: false),
+            appleQueries: ["神社", "寺"], categories: [], rankFirst: false),
         LocalExploreGenre(id: "event", labels: ["イベント・祭り", "이벤트·축제", "活动·祭典", "Events & festivals", "อีเวนต์และเทศกาล"], symbol: "party.popper.fill",
-            googleQueries: ["イベント会場", "祭り", "ライトアップ"], appleQueries: ["イベント", "ホール"],
+            appleQueries: ["イベント", "祭り", "ホール"],
             categories: [.stadium, .theater], rankFirst: true),
         LocalExploreGenre(id: "museum", labels: ["博物館・美術館", "박물관·미술관", "博物馆·美术馆", "Museums", "พิพิธภัณฑ์"], symbol: "photo.artframe",
-            googleQueries: ["博物館", "美術館"], appleQueries: ["博物館", "美術館"], categories: [.museum], rankFirst: false),
+            appleQueries: ["博物館", "美術館"], categories: [.museum], rankFirst: false),
         LocalExploreGenre(id: "view", labels: ["公園・絶景・庭園", "공원·절경·정원", "公园·美景·庭园", "Parks, views & gardens", "สวนและจุดชมวิว"], symbol: "leaf.fill",
-            googleQueries: ["庭園", "展望台", "公園"], appleQueries: ["庭園", "展望台"], categories: [.park, .nationalPark, .beach], rankFirst: false),
+            appleQueries: ["庭園", "展望台", "公園"], categories: [.park, .nationalPark, .beach], rankFirst: false),
         LocalExploreGenre(id: "fun", labels: ["体験・遊び", "체험·놀거리", "体验·游玩", "Activities & fun", "กิจกรรม"], symbol: "figure.walk",
-            googleQueries: ["体験 観光", "水族館", "遊園地"], appleQueries: ["体験"], categories: [.amusementPark, .aquarium, .zoo], rankFirst: false),
+            appleQueries: ["体験", "遊園地"], categories: [.amusementPark, .aquarium, .zoo], rankFirst: false),
         LocalExploreGenre(id: "onsen", labels: ["温泉・銭湯", "온천·대중목욕탕", "温泉·钱汤", "Hot springs & baths", "ออนเซ็น"], symbol: "drop.fill",
-            googleQueries: ["温泉", "銭湯"], appleQueries: ["温泉", "銭湯"], categories: [], rankFirst: false),
+            appleQueries: ["温泉", "銭湯"], categories: [], rankFirst: false),
     ]
 
     static let food: [LocalExploreGenre] = [
         LocalExploreGenre(id: "famous", labels: ["有名店・人気店", "유명·인기 맛집", "名店·人气店", "Famous & popular", "ร้านดัง"], symbol: "star.fill",
-            googleQueries: ["人気 和食 レストラン", "有名 老舗 グルメ"], appleQueries: ["和食"], categories: [], rankFirst: true),
+            appleQueries: ["和食", "老舗", "レストラン"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "ramen", labels: ["ラーメン", "라멘", "拉面", "Ramen", "ราเมง"], symbol: "flame.fill",
-            googleQueries: ["人気 ラーメン", "ラーメン"], appleQueries: ["ラーメン"], categories: [], rankFirst: true),
+            appleQueries: ["ラーメン"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "sushi", labels: ["寿司", "초밥", "寿司", "Sushi", "ซูชิ"], symbol: "fish.fill",
-            googleQueries: ["人気 寿司", "回転寿司"], appleQueries: ["寿司"], categories: [], rankFirst: true),
+            appleQueries: ["寿司", "回転寿司"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "tempura", labels: ["天ぷら・とんかつ", "덴푸라·돈카츠", "天妇罗·炸猪排", "Tempura & tonkatsu", "เทมปุระ·ทงคัตสึ"], symbol: "fork.knife",
-            googleQueries: ["天ぷら", "とんかつ"], appleQueries: ["天ぷら", "とんかつ"], categories: [], rankFirst: true),
+            appleQueries: ["天ぷら", "とんかつ"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "noodle", labels: ["うどん・そば", "우동·소바", "乌冬·荞麦面", "Udon & soba", "อุด้ง·โซบะ"], symbol: "takeoutbag.and.cup.and.straw.fill",
-            googleQueries: ["うどん", "そば"], appleQueries: ["うどん", "そば"], categories: [], rankFirst: true),
+            appleQueries: ["うどん", "そば"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "wagyu", labels: ["焼肉・和牛", "야키니쿠·와규", "烤肉·和牛", "Yakiniku & wagyu", "ยากินิกุ·วากิว"], symbol: "flame",
-            googleQueries: ["和牛", "焼肉"], appleQueries: ["焼肉"], categories: [], rankFirst: true),
+            appleQueries: ["焼肉", "和牛"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "okonomi", labels: ["お好み焼き・たこ焼き", "오코노미야키·타코야키", "大阪烧·章鱼烧", "Okonomiyaki & takoyaki", "โอโคโนมิยากิ·ทาโกะยากิ"], symbol: "circle.grid.2x2.fill",
-            googleQueries: ["お好み焼き", "たこ焼き"], appleQueries: ["お好み焼き", "たこ焼き"], categories: [], rankFirst: true),
+            appleQueries: ["お好み焼き", "たこ焼き"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "local", labels: ["郷土料理・ご当地", "향토 요리", "当地特色菜", "Local specialties", "อาหารท้องถิ่น"], symbol: "map.fill",
-            googleQueries: ["郷土料理", "ご当地グルメ"], appleQueries: ["郷土料理"], categories: [], rankFirst: true),
+            appleQueries: ["郷土料理", "ご当地グルメ"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "izakaya", labels: ["居酒屋", "이자카야", "居酒屋", "Izakaya", "อิซากายะ"], symbol: "wineglass.fill",
-            googleQueries: ["人気 居酒屋"], appleQueries: ["居酒屋"], categories: [], rankFirst: true),
+            appleQueries: ["居酒屋"], categories: [], rankFirst: true),
         LocalExploreGenre(id: "sweets", labels: ["甘味・和菓子", "디저트·화과자", "甜品·和果子", "Japanese sweets", "ขนมญี่ปุ่น"], symbol: "birthday.cake.fill",
-            googleQueries: ["甘味処", "和菓子"], appleQueries: ["甘味処", "和菓子"], categories: [], rankFirst: true),
+            appleQueries: ["甘味処", "和菓子"], categories: [], rankFirst: true),
     ]
 }
 
@@ -10549,14 +10215,10 @@ private struct LocalExploreSpot: Identifiable, Sendable {
 
 private enum LocalExploreSearch {
     static func run(_ genre: LocalExploreGenre, center: CLLocationCoordinate2D, radius: Double) async -> [LocalExploreSpot] {
-        let googleQueries = genre.googleQueries
         let appleQueries = genre.appleQueries
         let categories = genre.categories
         let lat = center.latitude, lng = center.longitude
         let found: [LocalExploreSpot] = await withTaskGroup(of: [LocalExploreSpot].self) { group in
-            for (index, query) in googleQueries.enumerated() {
-                group.addTask { await LocalExploreSearch.google(query, lat: lat, lng: lng, radius: radius, rankBase: index * 50) }
-            }
             for (index, query) in appleQueries.enumerated() {
                 group.addTask { await LocalExploreSearch.apple(query, lat: lat, lng: lng, radius: radius, rankBase: 1000 + index * 50) }
             }
@@ -10587,17 +10249,6 @@ private enum LocalExploreSearch {
 
     static func distance(_ aLat: Double, _ aLng: Double, _ bLat: Double, _ bLng: Double) -> Double {
         CLLocation(latitude: aLat, longitude: aLng).distance(from: CLLocation(latitude: bLat, longitude: bLng))
-    }
-
-    private static func google(_ query: String, lat: Double, lng: Double, radius: Double, rankBase: Int) async -> [LocalExploreSpot] {
-        let center = CLLocationCoordinate2D(latitude: lat, longitude: lng)
-        let places = await GooglePlacesGateway.shared.search(query, near: RoutePoint(center), radius: Int(radius))
-        return places.enumerated().compactMap { index, place -> LocalExploreSpot? in
-            guard CLLocationCoordinate2DIsValid(place.coordinate), !place.name.isEmpty else { return nil }
-            return LocalExploreSpot(id: "g-" + place.id + "-" + place.name, name: place.name, address: place.address,
-                latitude: place.lat, longitude: place.lng, placeId: place.id.isEmpty ? nil : place.id,
-                distance: distance(lat, lng, place.lat, place.lng), rank: rankBase + index)
-        }
     }
 
     private static func apple(_ query: String, lat: Double, lng: Double, radius: Double, rankBase: Int) async -> [LocalExploreSpot] {
@@ -11351,28 +11002,38 @@ private enum TripHotelSearch {
     /// Hotels around a point, nearest first.
     static func nearby(_ place: TripPlace) async -> [TripPlace] {
         let center = CLLocationCoordinate2D(latitude: place.lat, longitude: place.lng)
-        async let google = GooglePlacesGateway.shared.hotels(near: RoutePoint(center))
-        async let apple = appleHotels(center)
-        let found = await google.map { ConfirmedRoutePlace($0) } + apple
-        return unique(found).filter { TripPlanEngine.distanceKm($0, place) <= 30 }
+        return unique(await appleHotels(center)).filter { TripPlanEngine.distanceKm($0, place) <= 30 }
             .sorted { TripPlanEngine.distanceKm($0, place) < TripPlanEngine.distanceKm($1, place) }
     }
 
     /// A hotel the traveller already booked, by name or address.
     static func named(_ text: String) async -> [TripPlace] {
-        async let google = GooglePlacesGateway.shared.search(text, near: nil, radius: 50_000)
-        async let apple = appleSearch(text)
-        return unique(await google.map { ConfirmedRoutePlace($0) } + apple)
+        return unique(await appleSearch(text))
     }
 
     private static func appleHotels(_ center: CLLocationCoordinate2D) async -> [ConfirmedRoutePlace] {
-        for radius in [3_000.0, 12_000.0] {
+        // Widen the circle until there is a real choice; inns in small towns are
+        // often listed under a word, not under the hotel category.
+        var found: [ConfirmedRoutePlace] = []
+        for radius in [3_000.0, 12_000.0, 30_000.0] {
+            guard !Task.isCancelled else { return found }
             let request = MKLocalPointsOfInterestRequest(center: center, radius: radius)
             request.pointOfInterestFilter = MKPointOfInterestFilter(including: [.hotel])
-            let items = (try? await MKLocalSearch(request: request).start())?.mapItems ?? []
-            if items.count >= 3 || radius > 10_000 { return items.map { ConfirmedRoutePlace($0) } }
+            found += ((try? await MKLocalSearch(request: request).start())?.mapItems ?? []).map { ConfirmedRoutePlace($0) }
+            if Set(found.map(\.name)).count < 5 {
+                let words = MKLocalSearch.Request()
+                words.naturalLanguageQuery = "ホテル 旅館"
+                words.resultTypes = .pointOfInterest
+                words.region = MKCoordinateRegion(center: center, latitudinalMeters: radius * 2, longitudinalMeters: radius * 2)
+                let stays = ["ホテル", "旅館", "民宿", "ペンション", "ゲストハウス", "宿", "hotel", "inn", "ryokan", "hostel", "lodge", "resort"]
+                found += ((try? await MKLocalSearch(request: words).start())?.mapItems ?? []).filter { item in
+                    let name = (item.name ?? "").lowercased()
+                    return item.pointOfInterestCategory == .hotel || stays.contains { name.contains($0) }
+                }.map { ConfirmedRoutePlace($0) }
+            }
+            if Set(found.map(\.name)).count >= 5 { break }
         }
-        return []
+        return found
     }
 
     private static func appleSearch(_ text: String) async -> [ConfirmedRoutePlace] {
@@ -11394,7 +11055,7 @@ private enum TripHotelSearch {
                 lat: place.latitude, lng: place.longitude,
                 region: TripCatalog.nearestRegion(lat: place.latitude, lng: place.longitude),
                 hours: 0, wiki: "")
-            // The two map services often return the same building.
+            // Two searches often return the same building.
             if !kept.contains(where: { $0.id == hotel.id || ($0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.2) }) {
                 kept.append(hotel)
             }
@@ -11558,6 +11219,250 @@ private struct TripHotelPickerView: View {
             results = found
             loading = false
             searched = true
+        }
+    }
+}
+
+// MARK: - Free for 3 days, then one purchase (ACCESS_20261227)
+// The start date is kept by the App Store as a zero-price purchase, so removing
+// and reinstalling the app does not restart the three days. Nothing is ever
+// charged automatically, and the app has no running cost for its author.
+@MainActor
+private final class AccessStore: ObservableObject {
+    enum Plan: Equatable { case checking, notStarted, trial(daysLeft: Int), expired, unlocked }
+    enum Notice: String { case error, notFound = "none", pending }
+    static let shared = AccessStore()
+    static let trialDays = 3
+    static let trialID = "com.shu39a.odekakeguide.trial3"
+    static let unlockID = "com.shu39a.odekakeguide.unlock"
+    /// Builds from the free-download version on are numbered 100000 and up.
+    private static let freeFromBuild = 100_000
+
+    @Published private(set) var plan: Plan = .checking
+    @Published private(set) var price = "¥480"
+    @Published private(set) var busy = false
+    @Published var notice: Notice?
+    private var products: [String: Product] = [:]
+    private var updates: Task<Void, Never>?
+    private var expiry: Task<Void, Never>?
+
+    private init() {
+        updates = Task { [weak self] in
+            for await result in StoreKit.Transaction.updates {
+                if case .verified(let transaction) = result { await transaction.finish() }
+                await self?.refresh()
+            }
+        }
+    }
+
+    func refresh() async {
+        var bought = UserDefaults.standard.bool(forKey: "japanDay.paidBefore")
+        var started: Date?
+        for await result in StoreKit.Transaction.currentEntitlements {
+            guard case .verified(let transaction) = result, transaction.revocationDate == nil else { continue }
+            if transaction.productID == Self.unlockID { bought = true }
+            if transaction.productID == Self.trialID { started = transaction.originalPurchaseDate }
+        }
+        expiry?.cancel()
+        if bought { plan = .unlocked; return }
+        if let started {
+            let left = started.addingTimeInterval(Double(Self.trialDays) * 86_400).timeIntervalSinceNow
+            if left > 0 {
+                plan = .trial(daysLeft: Int((left / 86_400).rounded(.up)))
+                expiry = Task { [weak self] in
+                    try? await Task.sleep(nanoseconds: UInt64((left + 1) * 1_000_000_000))
+                    guard !Task.isCancelled else { return }
+                    await self?.refresh()
+                }
+                return
+            }
+        }
+        if await paidBefore() { plan = .unlocked; return }
+        plan = started == nil ? .notStarted : .expired
+    }
+
+    /// Someone who already had the app before it became a free download keeps it.
+    private func paidBefore() async -> Bool {
+        guard !UserDefaults.standard.bool(forKey: "japanDay.paidBeforeChecked"),
+              let result = try? await AppTransaction.shared, case .verified(let app) = result,
+              app.environment == .production else { return false }
+        UserDefaults.standard.set(true, forKey: "japanDay.paidBeforeChecked")
+        guard let build = Int(app.originalAppVersion), build < Self.freeFromBuild else { return false }
+        UserDefaults.standard.set(true, forKey: "japanDay.paidBefore")
+        return true
+    }
+
+    func loadProducts() async {
+        guard products.count < 2 else { return }
+        for product in (try? await Product.products(for: [Self.trialID, Self.unlockID])) ?? [] {
+            products[product.id] = product
+        }
+        if let unlock = products[Self.unlockID] { price = unlock.displayPrice }
+    }
+
+    func purchase(_ id: String) async {
+        guard !busy else { return }
+        busy = true; notice = nil
+        defer { busy = false }
+        await loadProducts()
+        guard let product = products[id] else { notice = .error; return }
+        do {
+            switch try await product.purchase() {
+            case .success(let result):
+                if case .verified(let transaction) = result { await transaction.finish() } else { notice = .error }
+            case .pending: notice = .pending
+            case .userCancelled: break
+            @unknown default: break
+            }
+        } catch { notice = .error }
+        await refresh()
+    }
+
+    func restore() async {
+        guard !busy else { return }
+        busy = true; notice = nil
+        defer { busy = false }
+        do { try await AppStore.sync() } catch {
+            if case StoreKitError.userCancelled = error { return }
+            notice = .error; return
+        }
+        UserDefaults.standard.removeObject(forKey: "japanDay.paidBeforeChecked")
+        await refresh()
+        if plan != .unlocked { notice = .notFound }
+    }
+}
+
+private enum AccessText {
+    private static let values: [String: [String: String]] = {
+        let json = #"""
+{"ja":{"title":"3日間、すべての機能が無料","start":"3日間無料で始める","terms":"自動で請求されることはありません。3日後は、旅程の自動作成・コース・検索などすべての機能が止まります。%@の買い切り（1回だけの支払い）で、その後もずっと使えます。","ended":"無料期間が終わりました","buy":"%@で購入（1回だけ）","restore":"購入を復元","left":"無料期間：残り%d日","error":"App Storeに接続できませんでした。もう一度お試しください。","none":"このApple Accountでの購入は見つかりませんでした。","pending":"承認を待っています。"},"ko":{"title":"3일간 모든 기능 무료","start":"3일 무료로 시작","terms":"자동으로 결제되지 않습니다. 3일 후에는 일정 자동 만들기, 코스, 검색 등 모든 기능이 잠깁니다. %@ 1회 구매로 계속 사용할 수 있습니다.","ended":"무료 기간이 끝났습니다","buy":"%@에 구매 (1회 결제)","restore":"구입 복원","left":"무료 기간: %d일 남음","error":"App Store에 연결할 수 없습니다. 다시 시도하세요.","none":"이 Apple 계정의 구매 내역을 찾을 수 없습니다.","pending":"승인을 기다리는 중입니다."},"zh":{"title":"3天免费使用全部功能","start":"开始3天免费试用","terms":"不会自动扣款。3天后，自动行程、路线、搜索等所有功能将停用。一次性支付%@即可永久使用。","ended":"免费试用已结束","buy":"以%@购买（一次性）","restore":"恢复购买","left":"免费试用：剩余%d天","error":"无法连接App Store，请重试。","none":"未找到此Apple账户的购买记录。","pending":"正在等待批准。"},"en":{"title":"All features free for 3 days","start":"Start 3-day free trial","terms":"You are never charged automatically. After 3 days, all features (auto-planning, courses, search) lock. Pay %@ once to keep using them for good.","ended":"Your free trial has ended","buy":"Buy for %@ (one time)","restore":"Restore purchase","left":"Free trial – days left: %d","error":"Could not connect to the App Store. Please try again.","none":"No purchase was found for this Apple Account.","pending":"Waiting for approval."},"th":{"title":"ใช้ได้ทุกฟังก์ชันฟรี 3 วัน","start":"เริ่มใช้ฟรี 3 วัน","terms":"ไม่มีการเรียกเก็บเงินอัตโนมัติ หลังครบ 3 วัน ทุกฟังก์ชัน (จัดแผนอัตโนมัติ เส้นทาง ค้นหา) จะถูกล็อก ชำระ %@ ครั้งเดียวเพื่อใช้ต่อได้ตลอด","ended":"หมดช่วงใช้ฟรีแล้ว","buy":"ซื้อในราคา %@ (ครั้งเดียว)","restore":"กู้คืนการซื้อ","left":"ใช้ฟรีเหลืออีก %d วัน","error":"เชื่อมต่อ App Store ไม่ได้ โปรดลองอีกครั้ง","none":"ไม่พบการซื้อของบัญชี Apple นี้","pending":"กำลังรอการอนุมัติ"},"fil":{"title":"Libre ang lahat ng feature sa loob ng 3 araw","start":"Simulan ang 3 araw na libreng trial","terms":"Walang awtomatikong singil. Pagkalipas ng 3 araw, mala-lock ang lahat ng feature (itineraryo, ruta, paghahanap). Magbayad ng %@ nang isang beses para patuloy itong magamit.","ended":"Tapos na ang libreng trial","buy":"Bilhin sa %@ (isang beses)","restore":"Ibalik ang binili","left":"Libreng trial – natitirang araw: %d","error":"Hindi makakonekta sa App Store. Subukan muli.","none":"Walang nakitang binili sa Apple Account na ito.","pending":"Naghihintay ng pag-apruba."},"vi":{"title":"Miễn phí mọi tính năng trong 3 ngày","start":"Bắt đầu dùng thử 3 ngày","terms":"Không tự động tính phí. Sau 3 ngày, mọi tính năng (lập lịch trình, tuyến tham quan, tìm kiếm) sẽ bị khóa. Trả %@ một lần để dùng mãi mãi.","ended":"Đã hết thời gian dùng thử","buy":"Mua với giá %@ (một lần)","restore":"Khôi phục giao dịch mua","left":"Dùng thử – số ngày còn lại: %d","error":"Không thể kết nối App Store. Vui lòng thử lại.","none":"Không tìm thấy giao dịch mua của Tài khoản Apple này.","pending":"Đang chờ phê duyệt."},"id":{"title":"Semua fitur gratis selama 3 hari","start":"Mulai uji coba gratis 3 hari","terms":"Tidak ada penagihan otomatis. Setelah 3 hari, semua fitur (rencana otomatis, rute, pencarian) terkunci. Bayar %@ sekali untuk terus memakainya selamanya.","ended":"Uji coba gratis berakhir","buy":"Beli seharga %@ (sekali bayar)","restore":"Pulihkan pembelian","left":"Uji coba gratis – sisa hari: %d","error":"Tidak dapat terhubung ke App Store. Coba lagi.","none":"Tidak ada pembelian untuk Akun Apple ini.","pending":"Menunggu persetujuan."},"ms":{"title":"Semua ciri percuma selama 3 hari","start":"Mulakan percubaan percuma 3 hari","terms":"Tiada caj automatik. Selepas 3 hari, semua ciri (jadual automatik, laluan, carian) dikunci. Bayar %@ sekali untuk terus menggunakannya selama-lamanya.","ended":"Percubaan percuma telah tamat","buy":"Beli pada harga %@ (sekali bayar)","restore":"Pulihkan pembelian","left":"Percubaan percuma – baki hari: %d","error":"Tidak dapat menyambung ke App Store. Cuba lagi.","none":"Tiada pembelian ditemui untuk Akaun Apple ini.","pending":"Menunggu kelulusan."},"fr":{"title":"Toutes les fonctions gratuites pendant 3 jours","start":"Commencer l'essai gratuit de 3 jours","terms":"Aucun prélèvement automatique. Après 3 jours, toutes les fonctions (itinéraire automatique, parcours, recherche) sont bloquées. Payez %@ une seule fois pour les garder définitivement.","ended":"Votre essai gratuit est terminé","buy":"Acheter pour %@ (paiement unique)","restore":"Restaurer l'achat","left":"Essai gratuit – jours restants : %d","error":"Connexion à l'App Store impossible. Réessayez.","none":"Aucun achat trouvé pour ce compte Apple.","pending":"En attente d'approbation."},"de":{"title":"3 Tage alle Funktionen kostenlos","start":"3 Tage kostenlos testen","terms":"Es wird nie automatisch abgebucht. Nach 3 Tagen werden alle Funktionen (Reiseplan, Routen, Suche) gesperrt. Mit einer einmaligen Zahlung von %@ nutzt du sie dauerhaft weiter.","ended":"Der kostenlose Test ist abgelaufen","buy":"Für %@ kaufen (einmalig)","restore":"Kauf wiederherstellen","left":"Kostenloser Test – verbleibende Tage: %d","error":"Keine Verbindung zum App Store. Bitte erneut versuchen.","none":"Für diesen Apple Account wurde kein Kauf gefunden.","pending":"Warten auf Genehmigung."},"hi":{"title":"3 दिन सभी सुविधाएँ मुफ़्त","start":"3 दिन का मुफ़्त ट्रायल शुरू करें","terms":"अपने आप कोई शुल्क नहीं लगता। 3 दिन बाद सभी सुविधाएँ (यात्रा योजना, रूट, खोज) बंद हो जाएँगी। हमेशा इस्तेमाल के लिए एक बार %@ दें।","ended":"आपका मुफ़्त ट्रायल समाप्त हो गया","buy":"%@ में खरीदें (एक बार)","restore":"खरीदारी बहाल करें","left":"मुफ़्त ट्रायल – शेष दिन: %d","error":"App Store से कनेक्ट नहीं हो सका। फिर से कोशिश करें।","none":"इस Apple खाते की कोई खरीदारी नहीं मिली।","pending":"स्वीकृति की प्रतीक्षा है।"},"it":{"title":"Tutte le funzioni gratis per 3 giorni","start":"Inizia la prova gratuita di 3 giorni","terms":"Nessun addebito automatico. Dopo 3 giorni tutte le funzioni (itinerario automatico, percorsi, ricerca) si bloccano. Paga %@ una sola volta per usarle per sempre.","ended":"La prova gratuita è terminata","buy":"Acquista a %@ (una tantum)","restore":"Ripristina acquisto","left":"Prova gratuita – giorni rimasti: %d","error":"Impossibile connettersi all'App Store. Riprova.","none":"Nessun acquisto trovato per questo account Apple.","pending":"In attesa di approvazione."},"es":{"title":"Todas las funciones gratis durante 3 días","start":"Empezar prueba gratis de 3 días","terms":"No se cobra nada automáticamente. Tras 3 días se bloquean todas las funciones (plan automático, rutas, búsqueda). Paga %@ una sola vez para usarlas siempre.","ended":"Tu prueba gratis ha terminado","buy":"Comprar por %@ (pago único)","restore":"Restaurar compra","left":"Prueba gratis – días restantes: %d","error":"No se pudo conectar con el App Store. Inténtalo de nuevo.","none":"No se encontró ninguna compra de esta cuenta de Apple.","pending":"Esperando aprobación."},"ru":{"title":"Все функции бесплатно на 3 дня","start":"Начать 3 дня бесплатно","terms":"Автоматических списаний нет. Через 3 дня все функции (автоплан, маршруты, поиск) будут закрыты. Заплатите %@ один раз, чтобы пользоваться ими всегда.","ended":"Бесплатный период закончился","buy":"Купить за %@ (разовый платёж)","restore":"Восстановить покупку","left":"Бесплатный период – осталось дней: %d","error":"Не удалось подключиться к App Store. Повторите попытку.","none":"Для этого аккаунта Apple покупка не найдена.","pending":"Ожидается одобрение."},"nl":{"title":"3 dagen alle functies gratis","start":"Start gratis proef van 3 dagen","terms":"Er wordt nooit automatisch betaald. Na 3 dagen worden alle functies (reisplan, routes, zoeken) vergrendeld. Betaal eenmalig %@ om ze altijd te blijven gebruiken.","ended":"Je gratis proef is afgelopen","buy":"Koop voor %@ (eenmalig)","restore":"Herstel aankoop","left":"Gratis proef – resterende dagen: %d","error":"Geen verbinding met de App Store. Probeer opnieuw.","none":"Geen aankoop gevonden voor dit Apple Account.","pending":"Wachten op goedkeuring."},"pt":{"title":"Todos os recursos grátis por 3 dias","start":"Começar teste grátis de 3 dias","terms":"Não há cobrança automática. Após 3 dias, todos os recursos (roteiro automático, rotas, busca) são bloqueados. Pague %@ uma única vez para usar para sempre.","ended":"Seu teste grátis terminou","buy":"Comprar por %@ (pagamento único)","restore":"Restaurar compra","left":"Teste grátis – dias restantes: %d","error":"Não foi possível conectar à App Store. Tente novamente.","none":"Nenhuma compra encontrada para esta Conta Apple.","pending":"Aguardando aprovação."},"sv":{"title":"Alla funktioner gratis i 3 dagar","start":"Starta 3 dagars gratis provperiod","terms":"Inget dras automatiskt. Efter 3 dagar låses alla funktioner (reseplan, rutter, sökning). Betala %@ en gång för att använda dem för alltid.","ended":"Din provperiod är slut","buy":"Köp för %@ (engångsköp)","restore":"Återställ köp","left":"Provperiod – dagar kvar: %d","error":"Kunde inte ansluta till App Store. Försök igen.","none":"Inget köp hittades för detta Apple-konto.","pending":"Väntar på godkännande."},"mn":{"title":"3 хоног бүх боломж үнэгүй","start":"3 хоног үнэгүй эхлэх","terms":"Автоматаар төлбөр авахгүй. 3 хоногийн дараа бүх боломж (аяллын төлөвлөгөө, маршрут, хайлт) түгжигдэнэ. %@-г нэг удаа төлж үргэлж ашиглана уу.","ended":"Үнэгүй хугацаа дууслаа","buy":"%@-өөр худалдаж авах (нэг удаа)","restore":"Худалдан авалтыг сэргээх","left":"Үнэгүй хугацаа – үлдсэн хоног: %d","error":"App Store-д холбогдож чадсангүй. Дахин оролдоно уу.","none":"Энэ Apple бүртгэлийн худалдан авалт олдсонгүй.","pending":"Зөвшөөрөл хүлээж байна."},"ar":{"title":"جميع الميزات مجانًا لمدة 3 أيام","start":"ابدأ التجربة المجانية لمدة 3 أيام","terms":"لا يتم خصم أي مبلغ تلقائيًا. بعد 3 أيام تُقفل جميع الميزات (الخطة التلقائية والمسارات والبحث). ادفع %@ مرة واحدة لاستخدامها دائمًا.","ended":"انتهت التجربة المجانية","buy":"الشراء مقابل %@ (مرة واحدة)","restore":"استعادة الشراء","left":"التجربة المجانية – الأيام المتبقية: %d","error":"تعذّر الاتصال بـ App Store. حاول مرة أخرى.","none":"لم يتم العثور على عملية شراء لحساب Apple هذا.","pending":"في انتظار الموافقة."},"tr":{"title":"3 gün boyunca tüm özellikler ücretsiz","start":"3 günlük ücretsiz denemeyi başlat","terms":"Otomatik ücret alınmaz. 3 gün sonra tüm özellikler (otomatik plan, rotalar, arama) kilitlenir. Sürekli kullanmak için bir kez %@ ödeyin.","ended":"Ücretsiz denemeniz sona erdi","buy":"%@ karşılığında satın al (tek sefer)","restore":"Satın alımı geri yükle","left":"Ücretsiz deneme – kalan gün: %d","error":"App Store'a bağlanılamadı. Tekrar deneyin.","none":"Bu Apple Hesabı için satın alım bulunamadı.","pending":"Onay bekleniyor."},"pl":{"title":"Wszystkie funkcje za darmo przez 3 dni","start":"Rozpocznij 3-dniowy okres próbny","terms":"Nic nie jest pobierane automatycznie. Po 3 dniach wszystkie funkcje (plan podróży, trasy, wyszukiwanie) zostaną zablokowane. Zapłać %@ jednorazowo, aby korzystać z nich na stałe.","ended":"Okres próbny się zakończył","buy":"Kup za %@ (jednorazowo)","restore":"Przywróć zakup","left":"Okres próbny – pozostało dni: %d","error":"Nie można połączyć się z App Store. Spróbuj ponownie.","none":"Nie znaleziono zakupu dla tego konta Apple.","pending":"Oczekiwanie na zgodę."},"my":{"title":"၃ ရက် လုပ်ဆောင်ချက်အားလုံး အခမဲ့","start":"၃ ရက် အခမဲ့ စတင်ရန်","terms":"အလိုအလျောက် ငွေမကောက်ပါ။ ၃ ရက်ပြီးလျှင် လုပ်ဆောင်ချက်အားလုံး (ခရီးစဉ်၊ လမ်းကြောင်း၊ ရှာဖွေမှု) ပိတ်သွားပါမည်။ %@ တစ်ကြိမ်တည်းပေးပြီး အမြဲသုံးနိုင်ပါသည်။","ended":"အခမဲ့ကာလ ကုန်ဆုံးပါပြီ","buy":"%@ ဖြင့် ဝယ်ရန် (တစ်ကြိမ်တည်း)","restore":"ဝယ်ယူမှု ပြန်ယူရန်","left":"အခမဲ့ကာလ – ကျန်ရက်: %d","error":"App Store သို့ မချိတ်ဆက်နိုင်ပါ။ ထပ်စမ်းပါ။","none":"ဤ Apple အကောင့်အတွက် ဝယ်ယူမှု မတွေ့ပါ။","pending":"ခွင့်ပြုချက် စောင့်နေသည်။"},"ne":{"title":"३ दिन सबै सुविधा निःशुल्क","start":"३ दिनको निःशुल्क परीक्षण सुरु गर्नुहोस्","terms":"स्वतः शुल्क लाग्दैन। ३ दिनपछि सबै सुविधा (यात्रा योजना, मार्ग, खोज) बन्द हुन्छन्। सधैँ प्रयोग गर्न एक पटक %@ तिर्नुहोस्।","ended":"निःशुल्क परीक्षण सकियो","buy":"%@ मा किन्नुहोस् (एक पटक)","restore":"खरिद पुनर्स्थापना","left":"निःशुल्क परीक्षण – बाँकी दिन: %d","error":"App Store मा जडान हुन सकेन। फेरि प्रयास गर्नुहोस्।","none":"यो Apple खाताको खरिद भेटिएन।","pending":"स्वीकृतिको प्रतीक्षामा।"},"si":{"title":"දින 3ක් සියලු විශේෂාංග නොමිලේ","start":"දින 3ක නොමිලේ අත්හදා බැලීම අරඹන්න","terms":"ස්වයංක්‍රීයව මුදල් අය නොකෙරේ. දින 3කට පසු සියලු විශේෂාංග (සංචාර සැලැස්ම, මාර්ග, සෙවීම) අගුළු වැටේ. සැමදා භාවිතයට %@ එක් වරක් ගෙවන්න.","ended":"නොමිලේ කාලය අවසන්","buy":"%@ට මිලදී ගන්න (එක් වරක්)","restore":"මිලදී ගැනීම ප්‍රතිසාධනය","left":"නොමිලේ කාලය – ඉතිරි දින: %d","error":"App Store වෙත සම්බන්ධ විය නොහැක. නැවත උත්සාහ කරන්න.","none":"මෙම Apple ගිණුමට මිලදී ගැනීමක් හමු නොවීය.","pending":"අනුමැතිය බලාපොරොත්තුවෙන්."},"da":{"title":"Alle funktioner gratis i 3 dage","start":"Start 3 dages gratis prøve","terms":"Der trækkes aldrig penge automatisk. Efter 3 dage låses alle funktioner (rejseplan, ruter, søgning). Betal %@ én gang for at bruge dem for altid.","ended":"Din gratis prøve er slut","buy":"Køb for %@ (engangskøb)","restore":"Gendan køb","left":"Gratis prøve – dage tilbage: %d","error":"Kunne ikke oprette forbindelse til App Store. Prøv igen.","none":"Der blev ikke fundet et køb på denne Apple-konto.","pending":"Afventer godkendelse."},"fi":{"title":"Kaikki ominaisuudet ilmaiseksi 3 päivää","start":"Aloita 3 päivän ilmainen kokeilu","terms":"Mitään ei veloiteta automaattisesti. 3 päivän jälkeen kaikki ominaisuudet (matkasuunnitelma, reitit, haku) lukittuvat. Maksa %@ kerran, niin voit käyttää niitä pysyvästi.","ended":"Ilmainen kokeilu on päättynyt","buy":"Osta hintaan %@ (kertamaksu)","restore":"Palauta ostos","left":"Ilmainen kokeilu – päiviä jäljellä: %d","error":"App Storeen ei saatu yhteyttä. Yritä uudelleen.","none":"Tälle Apple-tilille ei löytynyt ostosta.","pending":"Odotetaan hyväksyntää."},"no":{"title":"Alle funksjoner gratis i 3 dager","start":"Start 3 dagers gratis prøve","terms":"Ingenting trekkes automatisk. Etter 3 dager låses alle funksjoner (reiseplan, ruter, søk). Betal %@ én gang for å bruke dem for alltid.","ended":"Gratisperioden er over","buy":"Kjøp for %@ (engangskjøp)","restore":"Gjenopprett kjøp","left":"Gratis prøve – dager igjen: %d","error":"Kunne ikke koble til App Store. Prøv igjen.","none":"Fant ingen kjøp for denne Apple-kontoen.","pending":"Venter på godkjenning."},"km":{"title":"មុខងារទាំងអស់ឥតគិតថ្លៃ 3 ថ្ងៃ","start":"ចាប់ផ្ដើមសាកល្បងឥតគិតថ្លៃ 3 ថ្ងៃ","terms":"មិនមានការគិតប្រាក់ដោយស្វ័យប្រវត្តិទេ។ ក្រោយ 3 ថ្ងៃ មុខងារទាំងអស់ (គម្រោងដំណើរ ផ្លូវ ស្វែងរក) នឹងត្រូវចាក់សោ។ បង់ %@ ម្ដងគត់ ដើម្បីប្រើជារៀងរហូត។","ended":"ការសាកល្បងឥតគិតថ្លៃបានបញ្ចប់","buy":"ទិញក្នុងតម្លៃ %@ (ម្ដងគត់)","restore":"ស្ដារការទិញ","left":"សាកល្បងឥតគិតថ្លៃ – ថ្ងៃនៅសល់៖ %d","error":"មិនអាចភ្ជាប់ App Store បានទេ។ សូមព្យាយាមម្ដងទៀត។","none":"រកមិនឃើញការទិញសម្រាប់គណនី Apple នេះទេ។","pending":"កំពុងរង់ចាំការអនុញ្ញាត។"},"he":{"title":"כל התכונות בחינם ל-3 ימים","start":"התחלת ניסיון חינם ל-3 ימים","terms":"לא מתבצע חיוב אוטומטי. אחרי 3 ימים כל התכונות (תכנון אוטומטי, מסלולים, חיפוש) יינעלו. תשלום חד-פעמי של %@ מאפשר שימוש לתמיד.","ended":"תקופת הניסיון הסתיימה","buy":"קנייה תמורת %@ (חד-פעמי)","restore":"שחזור רכישה","left":"ניסיון חינם – ימים שנותרו: %d","error":"לא ניתן להתחבר ל-App Store. נסו שוב.","none":"לא נמצאה רכישה בחשבון Apple זה.","pending":"ממתין לאישור."},"cs":{"title":"Všechny funkce na 3 dny zdarma","start":"Začít 3denní zkušební verzi","terms":"Nic se neúčtuje automaticky. Po 3 dnech se všechny funkce (plán cesty, trasy, hledání) zamknou. Zaplaťte jednorázově %@ a používejte je natrvalo.","ended":"Zkušební doba skončila","buy":"Koupit za %@ (jednorázově)","restore":"Obnovit nákup","left":"Zkušební doba – zbývá dní: %d","error":"Nelze se připojit k App Storu. Zkuste to znovu.","none":"Pro tento účet Apple nebyl nalezen žádný nákup.","pending":"Čeká se na schválení."},"el":{"title":"Όλες οι λειτουργίες δωρεάν για 3 ημέρες","start":"Έναρξη δωρεάν δοκιμής 3 ημερών","terms":"Δεν γίνεται καμία αυτόματη χρέωση. Μετά από 3 ημέρες όλες οι λειτουργίες (πρόγραμμα, διαδρομές, αναζήτηση) κλειδώνουν. Πληρώστε %@ μία φορά για μόνιμη χρήση.","ended":"Η δωρεάν δοκιμή έληξε","buy":"Αγορά με %@ (εφάπαξ)","restore":"Επαναφορά αγοράς","left":"Δωρεάν δοκιμή – ημέρες που απομένουν: %d","error":"Δεν ήταν δυνατή η σύνδεση με το App Store. Δοκιμάστε ξανά.","none":"Δεν βρέθηκε αγορά για αυτόν τον λογαριασμό Apple.","pending":"Αναμονή έγκρισης."},"ro":{"title":"Toate funcțiile gratuite timp de 3 zile","start":"Începe perioada gratuită de 3 zile","terms":"Nu se percepe nimic automat. După 3 zile, toate funcțiile (plan automat, trasee, căutare) se blochează. Plătește %@ o singură dată pentru a le folosi permanent.","ended":"Perioada gratuită s-a încheiat","buy":"Cumpără cu %@ (o singură plată)","restore":"Restabilește achiziția","left":"Perioadă gratuită – zile rămase: %d","error":"Nu s-a putut face conexiunea la App Store. Încearcă din nou.","none":"Nu s-a găsit nicio achiziție pentru acest cont Apple.","pending":"Se așteaptă aprobarea."},"hu":{"title":"Minden funkció ingyenes 3 napig","start":"3 napos ingyenes próba indítása","terms":"Nincs automatikus terhelés. 3 nap után minden funkció (útiterv, útvonalak, keresés) zárolódik. Fizessen egyszer %@ összeget a végleges használathoz.","ended":"Az ingyenes próbaidő lejárt","buy":"Vásárlás: %@ (egyszeri)","restore":"Vásárlás visszaállítása","left":"Ingyenes próba – hátralévő napok: %d","error":"Nem sikerült csatlakozni az App Store-hoz. Próbálja újra.","none":"Nem található vásárlás ehhez az Apple-fiókhoz.","pending":"Jóváhagyásra vár."},"bn":{"title":"৩ দিন সব ফিচার বিনামূল্যে","start":"৩ দিনের ফ্রি ট্রায়াল শুরু করুন","terms":"স্বয়ংক্রিয়ভাবে কোনো টাকা কাটা হয় না। ৩ দিন পর সব ফিচার (ভ্রমণ পরিকল্পনা, রুট, অনুসন্ধান) বন্ধ হয়ে যাবে। সবসময় ব্যবহারের জন্য একবার %@ দিন।","ended":"আপনার ফ্রি ট্রায়াল শেষ হয়েছে","buy":"%@ দিয়ে কিনুন (একবার)","restore":"কেনাকাটা পুনরুদ্ধার করুন","left":"ফ্রি ট্রায়াল – বাকি দিন: %d","error":"App Store-এ সংযোগ করা যায়নি। আবার চেষ্টা করুন।","none":"এই Apple অ্যাকাউন্টে কোনো কেনাকাটা পাওয়া যায়নি।","pending":"অনুমোদনের অপেক্ষায়।"},"ur":{"title":"3 دن تمام فیچرز مفت","start":"3 دن کا مفت ٹرائل شروع کریں","terms":"خودکار طور پر کوئی رقم نہیں کٹتی۔ 3 دن بعد تمام فیچرز (سفری منصوبہ، راستے، تلاش) بند ہو جائیں گے۔ ہمیشہ استعمال کے لیے ایک بار %@ ادا کریں۔","ended":"آپ کا مفت ٹرائل ختم ہو گیا","buy":"%@ میں خریدیں (ایک بار)","restore":"خریداری بحال کریں","left":"مفت ٹرائل – باقی دن: %d","error":"App Store سے رابطہ نہیں ہو سکا۔ دوبارہ کوشش کریں۔","none":"اس Apple اکاؤنٹ کی کوئی خریداری نہیں ملی۔","pending":"منظوری کا انتظار ہے۔"},"uk":{"title":"Усі функції безкоштовно на 3 дні","start":"Почати 3 дні безкоштовно","terms":"Автоматичних списань немає. Через 3 дні всі функції (автоплан, маршрути, пошук) буде заблоковано. Сплатіть %@ один раз, щоб користуватися ними завжди.","ended":"Безкоштовний період закінчився","buy":"Купити за %@ (разовий платіж)","restore":"Відновити покупку","left":"Безкоштовний період – залишилося днів: %d","error":"Не вдалося підключитися до App Store. Спробуйте ще раз.","none":"Для цього облікового запису Apple покупку не знайдено.","pending":"Очікується схвалення."},"hr":{"title":"Sve značajke besplatne 3 dana","start":"Započni besplatno 3-dnevno razdoblje","terms":"Ništa se ne naplaćuje automatski. Nakon 3 dana sve se značajke (plan puta, rute, pretraživanje) zaključavaju. Platite %@ jednom za trajno korištenje.","ended":"Besplatno razdoblje je završilo","buy":"Kupi za %@ (jednokratno)","restore":"Vrati kupnju","left":"Besplatno razdoblje – preostalo dana: %d","error":"Povezivanje s App Storeom nije uspjelo. Pokušajte ponovno.","none":"Nije pronađena kupnja za ovaj Apple račun.","pending":"Čeka se odobrenje."}}
+"""#
+        return (try? JSONDecoder().decode([String: [String: String]].self, from: Data(json.utf8))) ?? [:]
+    }()
+    static func get(_ key: String, _ language: GuideLanguage) -> String {
+        if language == .zht { return VisitorCopy.show(values["zh"]?[key] ?? key, language: language) }
+        return values[language.rawValue]?[key] ?? values["en"]?[key] ?? key
+    }
+}
+
+/// Opens the planner during the free days and after the purchase.
+private struct AccessGate: View {
+    @ObservedObject private var access = AccessStore.shared
+    @Environment(\.scenePhase) private var phase
+    var body: some View {
+        Group {
+            switch access.plan {
+            case .checking:
+                ZStack { PlannerTheme.background.ignoresSafeArea(); ProgressView().tint(.white) }
+                    .preferredColorScheme(.dark)
+            case .notStarted, .expired: AccessView(closable: false)
+            case .trial, .unlocked: PlannerView()
+            }
+        }
+        .task { await access.refresh(); await access.loadProducts() }
+        .onChange(of: phase) { value in
+            guard value == .active else { return }
+            Task { await access.refresh() }
+        }
+    }
+}
+
+private struct AccessView: View {
+    let closable: Bool
+    @ObservedObject private var access = AccessStore.shared
+    @AppStorage("japanDay.language") private var languageCode = "ja"
+    @Environment(\.dismiss) private var dismiss
+    private var language: GuideLanguage { GuideLanguage(rawValue: languageCode) ?? .ja }
+    private func t(_ key: String) -> String { AccessText.get(key, language) }
+    private func priced(_ key: String) -> String { t(key).replacingOccurrences(of: "%@", with: access.price) }
+    private var heading: String {
+        switch access.plan {
+        case .expired: return t("ended")
+        case .trial(let days): return String(format: t("left"), locale: language.locale, arguments: [days])
+        default: return t("title")
+        }
+    }
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                HStack {
+                    Text("Japan Day Planner").font(.title2.bold()).foregroundStyle(.white)
+                    Spacer(minLength: 6)
+                    if closable {
+                        Button { dismiss() } label: {
+                            Image(systemName: "xmark").font(.headline).frame(width: 44, height: 44)
+                                .background(PlannerTheme.surface, in: Circle())
+                        }.buttonStyle(.plain).accessibilityLabel(PlannerInstructions.closeTitle(language))
+                    } else {
+                        Menu {
+                            ForEach(GuideLanguage.allCases) { item in
+                                Button(item.countryTitle + "  " + item.title) { languageCode = item.rawValue }
+                            }
+                        } label: {
+                            Label(language.title, systemImage: "globe").font(.subheadline.bold()).lineLimit(1)
+                                .padding(.horizontal, 12).padding(.vertical, 11)
+                                .background(PlannerTheme.surface, in: Capsule())
+                        }
+                    }
+                }
+                PlannerTravelBanner().frame(height: 170).clipShape(RoundedRectangle(cornerRadius: 20))
+                Text(heading).font(.title.bold()).foregroundStyle(.white)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text(priced("terms")).font(.body).foregroundStyle(.white.opacity(0.85))
+                    .fixedSize(horizontal: false, vertical: true)
+                if access.plan == .notStarted {
+                    action(t("start"), PlannerTheme.amber) { await access.purchase(AccessStore.trialID) }
+                    action(priced("buy"), PlannerTheme.raised, light: true) { await access.purchase(AccessStore.unlockID) }
+                } else {
+                    action(priced("buy"), PlannerTheme.amber) { await access.purchase(AccessStore.unlockID) }
+                }
+                if let notice = access.notice {
+                    Text(t(notice.rawValue)).font(.subheadline.bold()).foregroundStyle(PlannerTheme.coral)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Button(t("restore")) { Task { await access.restore() } }
+                    .font(.subheadline).frame(maxWidth: .infinity, minHeight: 44)
+            }
+            .disabled(access.busy).opacity(access.busy ? 0.6 : 1)
+            .padding(20).frame(maxWidth: 650).frame(maxWidth: .infinity)
+        }
+        .background(PlannerTheme.background.ignoresSafeArea())
+        .environment(\.layoutDirection, [.ar, .he, .ur].contains(language) ? .rightToLeft : .leftToRight)
+        .environment(\.locale, language.locale)
+        .preferredColorScheme(.dark).tint(PlannerTheme.amber)
+        .onAppear { access.notice = nil }
+        .onChange(of: access.plan) { plan in if closable && plan == .unlocked { dismiss() } }
+    }
+    private func action(_ title: String, _ color: Color, light: Bool = false,
+                        run: @escaping () async -> Void) -> some View {
+        Button { Task { await run() } } label: {
+            Text(title).font(.headline).multilineTextAlignment(.center)
+                .foregroundStyle(light ? Color.white : Color.black)
+                .padding(.horizontal, 12).padding(.vertical, 8)
+                .frame(maxWidth: .infinity, minHeight: 58)
+                .background(color, in: RoundedRectangle(cornerRadius: 16))
+        }.buttonStyle(.plain)
+    }
+}
+
+/// One quiet line on the home screen while the free days last.
+private struct AccessStatusBar: View {
+    let language: GuideLanguage
+    @ObservedObject private var access = AccessStore.shared
+    @State private var open = false
+    var body: some View {
+        if case .trial(let days) = access.plan {
+            Button { open = true } label: {
+                HStack {
+                    Label(String(format: AccessText.get("left", language), locale: language.locale, arguments: [days]),
+                          systemImage: "clock.fill").font(.subheadline.bold())
+                    Spacer(minLength: 6)
+                    Image(systemName: "chevron.right").font(.footnote.bold())
+                }
+                .foregroundStyle(PlannerTheme.amber).padding(14)
+                .background(PlannerTheme.surface, in: RoundedRectangle(cornerRadius: 14))
+            }.buttonStyle(.plain)
+            .sheet(isPresented: $open) { AccessView(closable: true) }
         }
     }
 }
