@@ -1,0 +1,9 @@
+name: spot data
+on: { push: { branches: ["wip/spot-data"] } }
+jobs:
+  go:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - run: python3 go.py
