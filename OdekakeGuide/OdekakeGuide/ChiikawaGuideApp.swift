@@ -715,7 +715,7 @@ private struct GuideData: Decodable {
 struct JapanDayPlannerApp: App {
     init() { MapLanguage.apply() }
     var body: some Scene {
-        WindowGroup { AccessGate() }
+        WindowGroup { ProbeRoot() }
     }
 }
 
@@ -11409,6 +11409,12 @@ private final class AccessStore: ObservableObject {
     }
 
     func refresh() async {
+        switch ProcessInfo.processInfo.environment["PLAN"] {
+        case "trial": plan = .trial(daysLeft: 3); return
+        case "expired": plan = .expired; return
+        case "bought": plan = .unlocked; return
+        default: break
+        }
         var bought = UserDefaults.standard.bool(forKey: "japanDay.paidBefore")
         var started: Date?
         for await result in StoreKit.Transaction.currentEntitlements {
@@ -11756,6 +11762,32 @@ private struct MapLanguageNote: View {
             Label(note, systemImage: "arrow.clockwise").font(.footnote)
                 .foregroundStyle(PlannerTheme.cyan)
                 .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+private struct ProbeRoot: View {
+    var body: some View {
+        if let m = ProcessInfo.processInfo.environment["PLAN"], m.hasPrefix("h") {
+            let old = "{\"first\":{\"id\":\"hotel-x\",\"nameJa\":\"ナインアワーズ成田空港\",\"nameEn\":\"ナインアワーズ成田空港\",\"areaJa\":\"〒282-0004 千葉県成田市 古込1-1 成田空港第2旅客ターミナル\",\"areaEn\":\"\",\"lat\":35.7725984,\"lng\":140.3864245,\"region\":\"kanto\",\"hours\":0,\"wiki\":\"\"}}"
+            let _ = m == "hcard" ? UserDefaults.standard.set(old, forKey: "japanDay.trip.hotels.v1") : ()
+            let lang = GuideLanguage(rawValue: UserDefaults.standard.string(forKey: "japanDay.language") ?? "ja") ?? .ja
+            if m == "hpick" { TripHotelPickerView(request: TripHotelRequest(key: "first", near: TripCatalog.airport("kix")), places: [], language: lang) { _ in } }
+            else { NavigationStack { MultiDayTripPlannerView(language: lang) }.preferredColorScheme(.dark) }
+        } else if ProcessInfo.processInfo.environment["PROBE"] == nil { AccessGate() } else {
+            Text("probe").task {
+                func say(_ x: String) { print("PROBE " + x) }
+                let spots: [(String, Double, Double)] = [("asakusa",35.7148,139.7967),("ginzan",38.5703,140.5305),("shirakawago",36.2578,136.9062),("takachiho",32.7019,131.3011),("biei",43.5883,142.4670),("kiyomizu",34.9949,135.7850)]
+                let lang = GuideLanguage(rawValue: UserDefaults.standard.string(forKey: "japanDay.language") ?? "ja") ?? .ja
+                say("PREF \(Locale.preferredLanguages) active \(MapLanguage.active)")
+                for id in ["nrt","kix"] { let r = await TripHotelSearch.nearby(TripCatalog.airport(id)); for x in r.prefix(3) { say("H \(MapLanguage.show(x.nameJa, lang)) | \(MapLanguage.show(x.areaJa, lang)) | raw \(x.areaJa)") } }
+                let g = await TripHotelSearch.nearby(TripPlace(id:"g",nameJa:"g",nameEn:"g",areaJa:"",areaEn:"",lat:38.5703,lng:140.5305,region:"tohoku",hours:1,wiki:"")); for x in g.prefix(3) { say("H \(MapLanguage.show(x.nameJa, lang)) | \(MapLanguage.show(x.areaJa, lang)) | raw \(x.areaJa)") }
+                for (n,ph,la,lo) in [("ホテル日航成田","+81 476 32 0032",35.7840536,140.3796017),("ナインアワーズ成田空港","+81 476 33 5109",35.7725984,140.3864245),("ホテル日航関西空港","+81 724 55 1111",34.4368233,135.2428901)] {
+                    let old = TripPlace(id:"o",nameJa:n,nameEn:n,areaJa:"x",areaEn:"x",lat:la,lng:lo,region:"kanto",hours:0,wiki:"",phone:ph,website:nil,mapLanguage:"ja")
+                    say("SAVED \(n) -> \((await TripHotelSearch.refreshed(old))?.nameJa ?? "nil")")
+                }
+                say("END")
+            }
         }
     }
 }
