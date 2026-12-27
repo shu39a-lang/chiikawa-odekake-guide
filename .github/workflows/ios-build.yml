@@ -25,9 +25,10 @@ jobs:
           setl() { xcrun simctl terminate $DEV $B || true; xcrun simctl spawn $DEV defaults write $B japanDay.language $1; }
           shot() { SIMCTL_CHILD_PLAN=$1 xcrun simctl launch --terminate-running-process $DEV $B >/dev/null; sleep $3; xcrun simctl io $DEV screenshot shots/$1-$2.png; sips -Z 1000 -s format jpeg -s formatOptions 55 shots/$1-$2.png --out s.jpg >/dev/null; base64 -i s.jpg | fold -w 3000 | awk -v n="$1-$2" '{printf "IMG|%s|%05d|%s\n",n,NR,$0}'; }
           run() { rm -f p.txt; (SIMCTL_CHILD_PROBE=1 xcrun simctl launch --console-pty --terminate-running-process $DEV $B > p.txt 2>&1 &) ; for i in $(seq 1 40); do sleep 4; grep -aq "PROBE END" p.txt && break; done; grep -a PROBE p.txt | sed "s/^/[$1] /"; }
-          setl fr; shot hpick fr1 20; shot hpick fr2 18; shot hcard fr2 18
-          for L in fr ko zh ar en; do setl $L; run $L-1 | head -1; run $L-2; done
-          setl ko; shot hpick ko 18; shot hpick ko 15
+          for L in ko th de; do setl $L; shot hpick $L-a 6 >/dev/null; run $L-2; sleep 45; done
+          setl fr; shot hcard x 8 >/dev/null; sleep 30; shot hcard fr 20; sleep 20
+          setl ko; shot hpick koa 18; shot hpick kob 18
+          setl zh; shot hcard zhx 10 > /dev/null; shot hcard zh 18
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: shots, path: shots }
