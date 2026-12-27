@@ -543,6 +543,8 @@ private struct ConfirmedRoutePlace: Identifiable, Sendable {
     let address: String
     let latitude: Double
     let longitude: Double
+    let phone: String?
+    let website: String?
     var coordinate: CLLocationCoordinate2D {
         CLLocationCoordinate2D(latitude: latitude, longitude: longitude)
     }
@@ -557,6 +559,8 @@ private struct ConfirmedRoutePlace: Identifiable, Sendable {
         longitude = item.placemark.coordinate.longitude
         name = item.name ?? item.placemark.title ?? ""
         address = item.placemark.title ?? ""
+        phone = item.phoneNumber
+        website = item.url?.absoluteString
         id = "\(latitude)|\(longitude)|\(name)"
     }
 }
@@ -1966,7 +1970,8 @@ private struct PlannerView: View {
             Image(systemName: systemImage).font(.headline)
                 .frame(width: 38, height: 38)
                 .background(accent.opacity(0.16), in: Circle())
-            Text(title).font(.subheadline.bold()).fixedSize(horizontal: false, vertical: true)
+            Text(title).font(.subheadline.bold()).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
         }
@@ -1996,8 +2001,8 @@ private struct PlannerView: View {
                         .id("focusedHotel")
                     if hotelChoice == "suggested", let hotel = selectedSuggestedHotel {
                         Text(hotel.address).font(.subheadline).foregroundStyle(.secondary)
-                        if let phone = hotel.phone, let url = URL(string: "tel:\(phone)") {
-                            journeyLink("\(extra("call")) · \(phone)", url: url, systemImage: "phone")
+                        if let phone = hotel.phone, let url = PhoneLink.url(phone) {
+                            journeyLink("\(extra("call")) · \(PhoneLink.display(phone, language))", url: url, systemImage: "phone")
                         }
                         if let url = hotel.website.flatMap(URL.init(string:)) {
                             translatedGuideLink(extra("rate"), url: url)
@@ -2076,7 +2081,7 @@ private struct PlannerView: View {
                     }
                     if let url = hotelInfoURL(hotel) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
                     if let url = hotel.website.flatMap(URL.init(string:)) { translatedGuideLink(extra("rate"), url: url) }
-                    if let phone = hotel.phone, let url = URL(string: "tel:\(phone)") { journeyLink("\(extra("call")) · \(phone)", url: url, systemImage: "phone") }
+                    if let phone = hotel.phone, let url = PhoneLink.url(phone) { journeyLink("\(extra("call")) · \(PhoneLink.display(phone, language))", url: url, systemImage: "phone") }
                     journeyAction(isSelected ? hotelTravelText("selectedHotel") : journeyText("chooseThisHotel"), systemImage: "checkmark.circle", accent: PlannerTheme.amber, selected: isSelected) {
                         chooseSuggestedHotel(hotel)
                         centerSelectedPlace("hotelPicker")
@@ -2101,8 +2106,8 @@ private struct PlannerView: View {
                 Text(hotel.address).font(.subheadline).foregroundStyle(.secondary)
                 if let url = hotel.website.flatMap(URL.init(string:)) { translatedGuideLink(extra("rate"), url: url) }
                 if let url = hotelInfoURL(hotel) { journeyLink(extra("hotelMap"), url: url, systemImage: "mappin.and.ellipse") }
-                if let phone = hotel.phone, let url = URL(string: "tel:\(phone)") {
-                    journeyLink("\(extra("call")) · \(phone)", url: url, systemImage: "phone")
+                if let phone = hotel.phone, let url = PhoneLink.url(phone) {
+                    journeyLink("\(extra("call")) · \(PhoneLink.display(phone, language))", url: url, systemImage: "phone")
                 }
             }
             }
@@ -8664,6 +8669,9 @@ private struct TripPlace: Identifiable, Hashable, Codable {
     let hours: Double
     // Keyword used to find the photo and description on Wikipedia.
     let wiki: String
+    // Hotels only, as listed on Apple Maps. Absent in plans saved earlier.
+    var phone: String? = nil
+    var website: String? = nil
 
     func name(_ language: GuideLanguage) -> String {
         PlaceNameBook.placeName(self, language)
@@ -9674,22 +9682,33 @@ private struct MultiDayTripPlannerView: View {
                 Text(hotel.areaJa).font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            HStack(spacing: 20) {
-                if let url = TripLinks.map(hotel, language) {
-                    Button(t("map")) { presentedMap = PlannerMapRequest(url: url, title: hotel.nameJa) }
-                        .foregroundStyle(PlannerTheme.cyan)
-                }
+            TripHotelContacts(hotel: hotel, language: language) {
+                guard let url = TripLinks.map(hotel, language) else { return }
+                presentedMap = PlannerMapRequest(url: url, title: hotel.nameJa)
+            }
+            HStack(spacing: 24) {
                 Button(h("change")) { hotelRequest = TripHotelRequest(key: key, near: near) }
                     .foregroundStyle(PlannerTheme.amber)
                 Button(t("remove")) { setHotel(nil, for: key, removing: hotel) }
                     .foregroundStyle(PlannerTheme.coral)
             }
-            .font(.footnote.bold())
+            .font(.subheadline.bold())
+            .frame(minHeight: 40)
             .buttonStyle(.plain)
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(PlannerTheme.raised, in: RoundedRectangle(cornerRadius: 12))
+        .task(id: hotel.id) {
+            guard hotel.phone == nil, hotel.website == nil,
+                  let updated = await TripHotelSearch.withContacts(hotel), !Task.isCancelled else { return }
+            var values = hotels
+            for (night, saved) in values where saved.id == updated.id { values[night] = updated }
+            if let data = try? JSONEncoder().encode(values), let text = String(data: data, encoding: .utf8) {
+                hotelsJSON = text
+                if result != nil { makePlan(hotels: values) }
+            }
+        }
     }
 
     private var arrival: TripPlace { TripCatalog.airport(arrivalID) }
@@ -11025,6 +11044,22 @@ private enum TripHotelSearch {
         return unique(await appleSearch(text))
     }
 
+    /// Phone number and official site for a hotel saved before they were kept.
+    static func withContacts(_ hotel: TripPlace) async -> TripPlace? {
+        let request = MKLocalSearch.Request()
+        request.naturalLanguageQuery = hotel.nameJa
+        request.resultTypes = .pointOfInterest
+        request.region = MKCoordinateRegion(center: CLLocationCoordinate2D(latitude: hotel.lat, longitude: hotel.lng),
+                                            latitudinalMeters: 2_000, longitudinalMeters: 2_000)
+        let found = unique(((try? await MKLocalSearch(request: request).start())?.mapItems ?? []).map { ConfirmedRoutePlace($0) })
+        guard let same = found.first(where: { $0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.3 }),
+              same.phone != nil || same.website != nil else { return nil }
+        var updated = hotel
+        updated.phone = same.phone
+        updated.website = same.website
+        return updated
+    }
+
     private static func appleHotels(_ center: CLLocationCoordinate2D) async -> [ConfirmedRoutePlace] {
         // Widen the circle until there is a real choice; inns in small towns are
         // often listed under a word, not under the hotel category.
@@ -11068,13 +11103,81 @@ private enum TripHotelSearch {
                 nameJa: place.name, nameEn: place.name, areaJa: place.address, areaEn: place.address,
                 lat: place.latitude, lng: place.longitude,
                 region: TripCatalog.nearestRegion(lat: place.latitude, lng: place.longitude),
-                hours: 0, wiki: "")
+                hours: 0, wiki: "", phone: place.phone, website: place.website)
             // Two searches often return the same building.
-            if !kept.contains(where: { $0.id == hotel.id || ($0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.2) }) {
+            if let same = kept.firstIndex(where: { $0.id == hotel.id || ($0.nameJa == hotel.nameJa && TripPlanEngine.distanceKm($0, hotel) < 0.2) }) {
+                kept[same].phone = kept[same].phone ?? hotel.phone
+                kept[same].website = kept[same].website ?? hotel.website
+            } else {
                 kept.append(hotel)
             }
         }
         return Array(kept.prefix(12))
+    }
+}
+
+/// Phone, room rates and official site, as on the course hotel cards.
+private struct TripHotelContacts: View {
+    let hotel: TripPlace
+    let language: GuideLanguage
+    var onMap: (() -> Void)? = nil
+    private func text(_ key: String) -> String {
+        VisitorGuideCopy.get("travel." + key, language)
+            ?? VisitorCopy.show(TravelExtras.ui[key]?[language.index] ?? key, language: language)
+    }
+    // Rates change with the date and the number of guests, so the button opens
+    // the public price list for this hotel. An ordinary web page: no API, no fee.
+    private var ratesURL: URL? {
+        var parts = URLComponents(string: "https://www.google.com/travel/search")
+        parts?.queryItems = [URLQueryItem(name: "q", value: hotel.nameJa + " " + hotel.areaJa),
+                             URLQueryItem(name: "hl", value: language.webLanguageCode),
+                             URLQueryItem(name: "curr", value: "JPY")]
+        return parts?.url
+    }
+    var body: some View {
+        VStack(spacing: 8) {
+            if let phone = hotel.phone, let url = PhoneLink.url(phone) {
+                link("\(text("call")) · \(PhoneLink.display(phone, language))", "phone.fill", url)
+            }
+            if let url = ratesURL { link(text("rate"), "yensign.circle.fill", url) }
+            if let url = hotel.website.flatMap(URL.init(string:)) { link(text("contact"), "globe", url) }
+            if let onMap {
+                Button(action: onMap) { label(text("hotelMap"), "mappin.and.ellipse") }.buttonStyle(.plain)
+            }
+        }
+    }
+    private func link(_ title: String, _ symbol: String, _ url: URL) -> some View {
+        Link(destination: url) { label(title, symbol) }
+    }
+    private func label(_ title: String, _ symbol: String) -> some View {
+        let accent = symbol.contains("yen") ? PlannerTheme.amber : PlannerTheme.linkAccent(symbol)
+        return HStack(spacing: 10) {
+            Image(systemName: symbol).font(.headline)
+                .frame(width: 38, height: 38).background(accent.opacity(0.16), in: Circle())
+            Text(title).font(.subheadline.bold()).multilineTextAlignment(.leading)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Image(systemName: "chevron.right").font(.caption.bold()).accessibilityHidden(true)
+        }
+        .padding(.horizontal, 12).padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
+        .foregroundStyle(accent)
+        .background(PlannerTheme.background.opacity(0.45), in: RoundedRectangle(cornerRadius: 20))
+        .overlay(RoundedRectangle(cornerRadius: 20).stroke(accent.opacity(0.35), lineWidth: 1))
+    }
+}
+
+private enum PhoneLink {
+    static func url(_ phone: String) -> URL? {
+        let number = phone.filter { "+0123456789".contains($0) }
+        return number.count >= 8 ? URL(string: "tel:" + number) : nil
+    }
+    // Apple writes +81 476-33-1234; inside Japan people know it as 0476-33-1234.
+    static func display(_ phone: String, _ language: GuideLanguage) -> String {
+        guard language == .ja, phone.hasPrefix("+81") else { return phone }
+        let rest = phone.dropFirst(3).trimmingCharacters(in: CharacterSet(charactersIn: " -\u{00A0}"))
+        let national = rest.hasPrefix("0") ? rest : "0" + rest
+        return national.components(separatedBy: .whitespaces).joined(separator: "-")
     }
 }
 
@@ -11175,6 +11278,7 @@ private struct TripHotelPickerView: View {
                 Text(distance(TripPlanEngine.distanceKm(hotel, anchor)))
                     .font(.caption.bold()).foregroundStyle(PlannerTheme.amber)
             }
+            TripHotelContacts(hotel: hotel, language: language)
             HStack(spacing: 10) {
                 Button {
                     onSelect(hotel)
